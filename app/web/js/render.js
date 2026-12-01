@@ -18,7 +18,7 @@ import {
 } from "./model.js";
 import { markDirty, state } from "./store.js";
 import { formatCommentTime } from "./time.js";
-import { paintBoardPreview } from "./preview.js";
+import { paintBoardPreview, rememberPreview } from "./preview.js";
 
 let viewportEl = null;
 let worldEl = null;
@@ -956,7 +956,7 @@ async function hydrateBoardCards() {
       } catch {
         doc = null;
       }
-      if (doc) boardPreviewCache.set(card.boardId, { stamp, doc });
+      if (doc) rememberPreview(boardPreviewCache, card.boardId, { stamp, doc });
     }
     if (!slot.isConnected) continue;
     slot.dataset.preview = stamp;

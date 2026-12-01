@@ -20,6 +20,17 @@ export const PREVIEW_TYPE_COLORS = {
   column: "var(--ky-palette-black-6, #fdfdfd)",
 };
 
+// A dense board can hold hundreds of cards; drawing every one into a thumbnail spends DOM nodes and
+// paint time for pixels nobody can resolve. The first cards are enough to read the layout.
+const MAX_PREVIEW_SHAPES = 80;
+
+// Keep the preview cache bounded so a long session with many boards does not retain every parsed
+// document forever.
+export function rememberPreview(cache, key, value, limit = 40) {
+  cache.set(key, value);
+  while (cache.size > limit) cache.delete(cache.keys().next().value);
+}
+
 export function paintBoardPreview(
   container,
   doc,
@@ -66,7 +77,7 @@ export function paintBoardPreview(
     (height - pad * 2) / Math.max(1, maxY - minY),
     maxScale
   );
-  for (const card of cards) {
+  for (const card of cards.slice(0, MAX_PREVIEW_SHAPES)) {
     const shape = document.createElement("span");
     shape.className = "mn-project-shape";
     shape.style.left = `${pad + (card.x - minX) * scale}px`;
