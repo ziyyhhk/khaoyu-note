@@ -20,6 +20,10 @@ the release verdict lives in `CHANGELOG.md`.
 step now fail the build if the removed self-hosted service returns. Checkboxes that mention
 Workspace refer to the local switcher, not the removed server workspaces.
 
+0.38.0 note (2026-12-02): nested board cards accept an imported banner and a large icon image, the
+image conversion runs in Rust, and `try-build.yml` produces a Windows, Linux and macOS installer from
+a branch for hands-on testing.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
@@ -32,6 +36,9 @@ server; the sections are kept for reference and are no longer accepted as a rele
 
 ### P3 — local-first UX backlog
 
+- [x] **Board card banner and icon images.** Nested board cards accept an imported banner (PNG,
+  JPEG/JFIF, GIF, WebP) and a 44 px icon image, both stored as local assets with the generated board
+  preview as the fallback. Covered by `tools/test-board-banner.mjs`.
 - [~] **External URL schemes in link cards.** Implemented on `0.36.1`: link cards keep custom schemes
   such as `khaoyunote://` instead of prefixing `https://`, and hand them to the OS handler through
   `open_external` (xdg-open / open / ShellExecuteW). A scheme outside `http, https, mailto` asks for

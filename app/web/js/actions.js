@@ -765,6 +765,44 @@ export function removeLinkHeader(cardId) {
   markDirty("board");
 }
 
+async function prepareBoardUpload(file) {
+  if (typeof bridge.prepareBoardImage === "function") {
+    try {
+      const base64 = await bridge.readFileAsBase64(file);
+      const prepared = await bridge.prepareBoardImage(file.name || "board-image.png", base64, 1600);
+      if (prepared?.data) return { name: prepared.name || file.name, base64: prepared.data };
+    } catch {
+      // The native path is desktop-only; the browser host uses the canvas fallback below.
+    }
+  }
+  const upload = await optimizedImage(file);
+  return {
+    name: upload.name || "board-image.png",
+    base64: await bridge.readFileAsBase64(upload),
+  };
+}
+
+// Board cards can carry their own banner and icon. Both are stored as assets, so the board stays a
+// small JSON document and GIF/JFIF files keep their original bytes (and their animation).
+export async function attachBoardImage(cardId, file, field) {
+  const card = getCard(state.board, cardId);
+  if (!card || card.type !== "board" || card.locked || !uploadAllowed(file)) return;
+  try {
+    const prepared = await prepareBoardUpload(file);
+    card[field] = await bridge.storeAsset(prepared.name, prepared.base64);
+    markDirty("board");
+  } catch {
+    reportUploadProblem("Could not store this image.");
+  }
+}
+
+export function removeBoardImage(cardId, field) {
+  const card = getCard(state.board, cardId);
+  if (!card || card.type !== "board" || card.locked || !card[field]) return;
+  delete card[field];
+  markDirty("board");
+}
+
 const autoHeaderFetches = new Set();
 const backfilledBoards = new Set();
 

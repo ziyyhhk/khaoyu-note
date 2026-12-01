@@ -89,8 +89,8 @@ remaining-work list is in [blockers.md](blockers.md).
 
 ## macOS
 
-The `desktop-matrix.yml` workflow builds an unsigned macOS arm64 DMG on `macos-14`. A universal
-Apple Silicon plus Intel build is still a release gate. For notarisation, configure:
+The `desktop-build.yml` workflow builds unsigned macOS DMGs for arm64 and Intel on native runners,
+plus a universal DMG. For notarisation, configure:
 
 - `APPLE_CERTIFICATE`
 - `APPLE_CERTIFICATE_PASSWORD`

@@ -54,6 +54,21 @@ export function convertFileSrc(path) {
   return path;
 }
 
+// Resolve a stored asset path (or a remote/data URL) into something an <img> can load.
+// Desktop-only native image preparation. Returns null in the browser host so callers can fall back
+// to the canvas path.
+export async function prepareBoardImage(name, data, maxDimension = 1600) {
+  // The local web host exposes a __TAURI__ shim but does not implement this native command.
+  if (!hasTauri || hasWeb) return null;
+  return invoke("prepare_board_image", { name, data, maxDimension });
+}
+
+export function assetUrl(value) {
+  if (!value) return "";
+  if (value.startsWith("data:") || /^https?:/i.test(value) || value.startsWith("blob:")) return value;
+  return convertFileSrc(value);
+}
+
 // ------------------------------------------------------------------ boards
 
 export async function listBoards() {

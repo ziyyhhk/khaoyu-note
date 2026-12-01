@@ -91,6 +91,9 @@ jobs:
       - name: Board card title suite
         run: node tools/test-board-card-title.mjs http://127.0.0.1:1430/
 
+      - name: Board card banner suite
+        run: node tools/test-board-banner.mjs http://127.0.0.1:1430/
+
       - name: Column layout suite
         run: node tools/test-column-layout.mjs http://127.0.0.1:1430/
 

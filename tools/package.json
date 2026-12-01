@@ -11,6 +11,7 @@
     "test:selection": "node test-board-selection.mjs",
     "test:rename": "node test-rename.mjs",
     "test:board-card-title": "node test-board-card-title.mjs",
+    "test:board-banner": "node test-board-banner.mjs",
     "test:columns": "node test-column-layout.mjs",
     "test:column-title": "node test-column-title.mjs",
     "test:tool-drop": "node test-tool-drop-column.mjs",

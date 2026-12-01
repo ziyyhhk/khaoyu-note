@@ -1,0 +1,109 @@
+name: Try builds (all platforms)
+
+# One native x64 installer per OS for downloading and testing a branch. This is intentionally
+# narrower than desktop-build.yml (no arm64/universal, no release job), so a test build finishes
+# sooner. Tags still use the full release workflows.
+on:
+  workflow_dispatch:
+  push:
+    branches: [0.38.0]
+
+concurrency:
+  group: try-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            runner: windows-latest
+            bundles: nsis
+            ext: exe
+          - name: linux-x64
+            runner: ubuntu-24.04
+            bundles: appimage
+            ext: AppImage
+          - name: macos-x64
+            runner: macos-15-intel
+            bundles: dmg
+            ext: dmg
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+          key: try-${{ matrix.name }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            libssl-dev \
+            build-essential \
+            curl wget file
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build installer
+        working-directory: app
+        shell: bash
+        env:
+          CI: "true"
+        run: npx tauri build --bundles ${{ matrix.bundles }}
+
+      - name: Collect installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          case "${{ matrix.bundles }}" in
+            nsis)     find app/src-tauri/target/release/bundle/nsis -name '*.exe' -exec cp {} out/ \; ;;
+            appimage) find app/src-tauri/target/release/bundle/appimage -name '*.AppImage' -exec cp {} out/ \; ;;
+            dmg)      find app/src-tauri/target/release/bundle/dmg -name '*.dmg' -exec cp {} out/ \; ;;
+          esac
+          for bin in khaoyu-note-mcp khaoyu-note-mcp.exe; do
+            if [ -f "app/src-tauri/target/release/$bin" ]; then
+              cp "app/src-tauri/target/release/$bin" "out/$bin"
+            fi
+          done
+          ls -lh out
+          test -n "$(find out -type f -print -quit)"
+
+      - name: Upload try build
+        uses: actions/upload-artifact@v4
+        with:
+          name: khaoyu-note-try-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30

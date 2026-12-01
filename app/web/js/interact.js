@@ -2367,6 +2367,14 @@ function onClick(event) {
     case "open-board":
       openBoardCard(card);
       break;
+    case "set-board-banner":
+      window.dispatchEvent(
+        new CustomEvent("mn:pick-board-banner", { detail: { cardId: card.id } })
+      );
+      break;
+    case "set-board-icon":
+      window.dispatchEvent(new CustomEvent("mn:pick-board-icon", { detail: { cardId: card.id } }));
+      break;
     case "pick-color": {
       const original = /^#[0-9a-f]{6}$/i.test(card.color) ? card.color.toUpperCase() : "#B262C0";
       let changed = false;

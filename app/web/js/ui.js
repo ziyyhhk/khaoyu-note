@@ -15,6 +15,8 @@ import {
   attachAudio,
   attachImage,
   attachFile,
+  attachBoardImage,
+  removeBoardImage,
   attachLinkHeader,
   removeLinkHeader,
   applyLinkHeaderCrop,
@@ -1471,6 +1473,16 @@ function wireGlobalEvents() {
     pickFile("image/*", (file) => attachImage(cardId, file));
   });
 
+  window.addEventListener("mn:pick-board-banner", (event) => {
+    const cardId = event.detail.cardId;
+    pickFile("image/*", (file) => attachBoardImage(cardId, file, "banner"));
+  });
+
+  window.addEventListener("mn:pick-board-icon", (event) => {
+    const cardId = event.detail.cardId;
+    pickFile("image/*", (file) => attachBoardImage(cardId, file, "icon"));
+  });
+
   window.addEventListener("mn:open-document", (event) => {
     openDocumentEditor(event.detail.cardId);
   });
@@ -2136,6 +2148,29 @@ window.addEventListener("mn:open-menu", (event) => {
       items.push({ type: "sep" });
       if (isBoard) {
         items.push({ text: "Open board", kbd: "Enter", onClick: () => openBoardCard(card) });
+        if (!card.locked) {
+          items.push({ type: "sep" });
+          items.push({
+            text: card.banner ? "Change banner image" : "Add banner image",
+            onClick: () => pickFile("image/*", (file) => attachBoardImage(card.id, file, "banner")),
+          });
+          if (card.banner) {
+            items.push({
+              text: "Remove banner image",
+              onClick: () => removeBoardImage(card.id, "banner"),
+            });
+          }
+          items.push({
+            text: card.icon ? "Change icon image" : "Add icon image",
+            onClick: () => pickFile("image/*", (file) => attachBoardImage(card.id, file, "icon")),
+          });
+          if (card.icon) {
+            items.push({
+              text: "Remove icon image",
+              onClick: () => removeBoardImage(card.id, "icon"),
+            });
+          }
+        }
         items.push({ type: "sep" });
       }
       if (!card.locked && card.type === "note") {

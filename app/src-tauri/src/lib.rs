@@ -1691,6 +1691,68 @@ fn store_asset_from_path(app: tauri::AppHandle, path: String) -> Result<String, 
     write_asset(&app, &name, &bytes)
 }
 
+/// Downscale a board banner/icon in Rust instead of the webview. Animated GIFs and SVGs are returned
+/// byte-for-byte so nothing is lost; everything else is capped at `max_dimension` and re-encoded.
+#[derive(serde::Serialize)]
+struct PreparedImage {
+    name: String,
+    data: String,
+}
+
+#[tauri::command]
+fn prepare_board_image(
+    name: String,
+    data: String,
+    max_dimension: Option<u32>,
+) -> Result<PreparedImage, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let lower = name.to_ascii_lowercase();
+    let passthrough = lower.ends_with(".gif") || lower.ends_with(".svg");
+    if passthrough {
+        return Ok(PreparedImage {
+            name,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        });
+    }
+
+    let limit = max_dimension.unwrap_or(1600).clamp(320, 4096);
+    let decoded = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let scale = limit as f64 / width.max(height) as f64;
+    let prepared = if scale < 1.0 {
+        decoded.resize_exact(
+            (width as f64 * scale).round().max(1.0) as u32,
+            (height as f64 * scale).round().max(1.0) as u32,
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        decoded
+    };
+
+    let is_png = lower.ends_with(".png");
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    if is_png {
+        prepared
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+    } else {
+        prepared
+            .to_rgb8()
+            .write_to(&mut encoded, image::ImageFormat::Jpeg)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(PreparedImage {
+        name: if is_png {
+            "board-image.png".to_string()
+        } else {
+            "board-image.jpg".to_string()
+        },
+        data: base64::engine::general_purpose::STANDARD.encode(encoded.into_inner()),
+    })
+}
+
 fn backup_base_dir(app: &tauri::AppHandle, data_root: &Path) -> Result<PathBuf, String> {
     if let Ok(configured) = std::env::var("KHAOYU_NOTE_BACKUP_DIR") {
         let configured = configured.trim();
@@ -3414,6 +3476,7 @@ pub fn run() {
             delete_board,
             store_asset,
             store_asset_from_path,
+            prepare_board_image,
             backup_data,
             auto_backup_data,
             pick_backup_folder,

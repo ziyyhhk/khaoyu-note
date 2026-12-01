@@ -548,7 +548,7 @@ step. This is simpler than a transaction-id scheme and is accurate for a single-
   card conversions and sheet scrolling in a column, the localhost SQLite host and the variable-font
   weight ranges.
 - `tools/test-mcp.mjs` exercises the stdio server against a temporary database.
-- `tools/shots.mjs` and `scripts/screenshot.ps1` produce the screenshots used in the README.
+- `tools/shots.mjs` produces the screenshots used in the README.
 - `tools/serve.mjs` serves `app/web` on port 1430 for browser preview and Playwright runs when the
   Tauri dev server is not running.
 
