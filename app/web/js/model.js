@@ -157,7 +157,7 @@ export function defaultContent(type) {
     case "file":
       return { name: "", path: "" };
     case "board":
-      return { boardId: "", title: "Board" };
+      return { boardId: "", title: "Board", banner: "", icon: "" };
     case "column":
       return { title: "Column" };
     case "section":

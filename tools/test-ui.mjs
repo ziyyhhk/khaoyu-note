@@ -103,7 +103,7 @@ const railToolKeys = await page
   .evaluateAll((els) => els.map((el) => el.dataset.tool));
 check(
   "tool rail hides the temporarily disabled tools",
-  railToolKeys.length === 16,
+  railToolKeys.length === 17,
   String(railToolKeys.length)
 );
 check(
@@ -2478,7 +2478,7 @@ await page.waitForTimeout(350);
 const toolLabels = await page.locator(".mn-tool-card-label").allInnerTexts();
 check(
   "Tools settings lists every tool including Section",
-  toolLabels.includes("Section") && !toolLabels.includes("Kanban") && toolLabels.length === 19,
+  toolLabels.includes("Section") && !toolLabels.includes("Kanban") && toolLabels.length === 20,
   `${toolLabels.length} labels, section=${toolLabels.includes("Section")}, kanban=${toolLabels.includes("Kanban")}`
 );
 const settingsToolKeys = await page
@@ -2495,7 +2495,7 @@ const toolsGridColumns = await page
 check("Tools are arranged in a two-column grid", toolsGridColumns === 2, String(toolsGridColumns));
 check(
   "Each tool card shows an icon before its name",
-  (await page.locator(".mn-tool-card-icon svg").count()) === 19
+  (await page.locator(".mn-tool-card-icon svg").count()) === 20
 );
 const disabledToolCards = await page.evaluate(() =>
   [...document.querySelectorAll(".mn-tool-card.is-disabled")].map((card) => ({

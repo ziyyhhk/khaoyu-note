@@ -2,7 +2,7 @@
 
 import * as bridge from "./bridge.js";
 import { icon } from "./icons.js";
-import { paintBoardPreview } from "./preview.js";
+import { paintBoardPreview, rememberPreview } from "./preview.js";
 import { createBoard, openBoard, refreshBoards, removeBoard, state, subscribe } from "./store.js";
 
 let page = null;
@@ -467,7 +467,7 @@ async function fillPreview(container, meta, doc, token) {
   if (!doc) {
     const cached = previewCache.get(meta.id);
     doc = cached && cached.updatedAt === meta.updatedAt ? cached.doc : await loadDoc(meta.id);
-    if (doc) previewCache.set(meta.id, { updatedAt: meta.updatedAt, doc });
+    if (doc) rememberPreview(previewCache, meta.id, { updatedAt: meta.updatedAt, doc });
   }
   if (token !== renderToken) return;
   paintBoardPreview(container, doc);

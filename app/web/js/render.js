@@ -18,7 +18,7 @@ import {
 } from "./model.js";
 import { markDirty, state } from "./store.js";
 import { formatCommentTime } from "./time.js";
-import { paintBoardPreview } from "./preview.js";
+import { paintBoardPreview, rememberPreview } from "./preview.js";
 
 let viewportEl = null;
 let worldEl = null;
@@ -55,17 +55,28 @@ export function initRender(refs) {
   worldEl = refs.world;
   cardsEl = refs.cards;
   connEl = refs.connections;
+  // Coalesce table header scrolling to one style write per frame instead of one per scroll event.
+  let tableScrollFrame = 0;
+  let pendingTable = null;
   cardsEl.addEventListener(
     "scroll",
     (event) => {
       const table = event.target.closest?.(".mn-table");
       if (!table) return;
-      const cardEl = table.closest(".mn-card-table");
-      if (!cardEl) return;
-      const columns = cardEl.querySelector(".mn-sheet-cols");
-      const rows = cardEl.querySelector(".mn-sheet-rows");
-      if (columns) columns.style.transform = `translateX(${-table.scrollLeft}px)`;
-      if (rows) rows.style.transform = `translateY(${-table.scrollTop}px)`;
+      pendingTable = table;
+      if (tableScrollFrame) return;
+      tableScrollFrame = requestAnimationFrame(() => {
+        tableScrollFrame = 0;
+        const source = pendingTable;
+        pendingTable = null;
+        if (!source?.isConnected) return;
+        const cardEl = source.closest(".mn-card-table");
+        if (!cardEl) return;
+        const columns = cardEl.querySelector(".mn-sheet-cols");
+        const rows = cardEl.querySelector(".mn-sheet-rows");
+        if (columns) columns.style.transform = `translateX(${-source.scrollLeft}px)`;
+        if (rows) rows.style.transform = `translateY(${-source.scrollTop}px)`;
+      });
     },
     true
   );
@@ -138,9 +149,7 @@ export function sanitizeHtml(html) {
 }
 
 function imgSrc(value) {
-  if (!value) return "";
-  if (value.startsWith("data:") || /^https?:/i.test(value) || value.startsWith("blob:")) return value;
-  return bridge.convertFileSrc(value);
+  return bridge.assetUrl(value);
 }
 
 // ------------------------------------------------------------------ content
@@ -538,10 +547,21 @@ function contentFor(card) {
       const linked = card.boardId
         ? state.boards.find((entry) => entry.id === card.boardId)
         : null;
+      const iconSrc = card.icon ? imgSrc(card.icon) : "";
       return `<div class="mn-board-card" data-action="open-board" title="Open board">
         <div class="mn-board-preview" data-role="board-preview"></div>
+        <button type="button" class="mn-board-banner-edit" data-action="set-board-banner" title="Change banner image" aria-label="Change banner image">${icon(
+          "image",
+          14
+        )}</button>
         <div class="mn-board-meta">
-          <span class="mn-board-meta-icon">${icon("board", 14)}</span>
+          <button type="button" class="mn-board-meta-icon${iconSrc ? " has-image" : ""}" data-action="set-board-icon" title="Change board icon" aria-label="Change board icon">${
+            iconSrc
+              ? `<img class="mn-board-meta-icon-image" src="${escapeHtml(
+                  iconSrc
+                )}" alt="" loading="lazy" decoding="async" />`
+              : icon("board", 22)
+          }</button>
           <span class="mn-board-card-title">${escapeHtml(linked?.title || card.title || "Board")}</span>
           <span class="mn-board-count" data-role="board-count"></span>
         </div>
@@ -911,10 +931,18 @@ async function hydrateBoardCards() {
   let painted = false;
   let titleChanged = false;
   for (const card of state.board.cards) {
-    if (card.type !== "board" || !card.boardId) continue;
+    if (card.type !== "board") continue;
     const el = cardElement(card.id);
     const slot = el?.querySelector('[data-role="board-preview"]');
     if (!slot) continue;
+    if (!card.boardId) {
+      const stamp = `local:${card.banner || ""}`;
+      if (slot.dataset.preview === stamp) continue;
+      slot.dataset.preview = stamp;
+      paintBoardPreview(slot, null, { imageSrc: card.banner ? imgSrc(card.banner) : "" });
+      painted = true;
+      continue;
+    }
     const meta = state.boards.find((entry) => entry.id === card.boardId);
     const stamp = `${card.boardId}:${meta?.updatedAt ?? 0}`;
     if (slot.dataset.preview === stamp) continue;
@@ -928,11 +956,11 @@ async function hydrateBoardCards() {
       } catch {
         doc = null;
       }
-      if (doc) boardPreviewCache.set(card.boardId, { stamp, doc });
+      if (doc) rememberPreview(boardPreviewCache, card.boardId, { stamp, doc });
     }
     if (!slot.isConnected) continue;
     slot.dataset.preview = stamp;
-    paintBoardPreview(slot, doc, { maxScale: 0.12 });
+    paintBoardPreview(slot, doc, { maxScale: 0.12, imageSrc: card.banner ? imgSrc(card.banner) : "" });
     const titleEl = el.querySelector(".mn-board-card-title");
     const linkedTitle = meta?.title || doc?.title;
     if (titleEl && linkedTitle) titleEl.textContent = linkedTitle;

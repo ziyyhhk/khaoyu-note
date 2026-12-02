@@ -15,6 +15,8 @@ import {
   attachAudio,
   attachImage,
   attachFile,
+  attachBoardImage,
+  removeBoardImage,
   attachLinkHeader,
   removeLinkHeader,
   applyLinkHeaderCrop,
@@ -109,6 +111,7 @@ const TOOLS = [
   { key: "image", label: "Image", shortcut: "I" },
   { key: "upload", label: "Upload", shortcut: "W" },
   { key: "draw", label: "Draw", shortcut: "R" },
+  { key: "select", label: "Select", shortcut: "" },
 ];
 
 function toolLabel(tool) {
@@ -498,6 +501,10 @@ function createToolFromDrop(key, clientX, clientY, columnId = null) {
     toast("Drop a file onto the canvas to upload it.");
     return;
   }
+  if (key === "select") {
+    toast("Select tool: drag empty canvas to pan; drag a card to move it, Shift-click to add cards.");
+    return;
+  }
   if (key === "board") {
     createNestedBoardCard({ x: point.x - 130, y: point.y - 60 })
       .then((card) => {
@@ -720,6 +727,17 @@ function runTool(tool) {
     toast(disabled);
     return;
   }
+  if (tool.key === "select") {
+    // Selecting the mouse tool arms drag-to-pan; selecting it again returns to normal selection.
+    state.tool = state.tool === "pan" ? "select" : "pan";
+    state.lineFrom = null;
+    notify("tool");
+    return;
+  }
+  if (state.tool === "pan") {
+    state.tool = "select";
+    notify("tool");
+  }
   if (tool.key === "line") {
     state.tool = state.tool === "line" ? "select" : "line";
     state.lineFrom = null;
@@ -820,6 +838,7 @@ const TOOL_ICONS = {
   image: "image",
   upload: "upload",
   draw: "draw",
+  select: "select",
 };
 
 let performanceMode = false;
@@ -952,11 +971,13 @@ function buildCommands() {
   for (const tool of TOOLS) {
     if (toolDisabledReason(tool.key)) continue;
     const label =
-      tool.key === "upload"
-        ? "Upload file"
-        : tool.key === "draw"
-          ? "Draw freehand"
-          : `${t("menu.new")} ${toolLabel(tool)}`;
+      tool.key === "select"
+        ? toolLabel(tool)
+        : tool.key === "upload"
+          ? "Upload file"
+          : tool.key === "draw"
+            ? "Draw freehand"
+            : `${t("menu.new")} ${toolLabel(tool)}`;
     commands.push({
       id: `tool.${tool.key}`,
       label,
@@ -1438,12 +1459,13 @@ function startRenameBoard(crumb) {
 function updateToolState() {
   for (const button of refs.toolrail.querySelectorAll(".mn-tool")) {
     const key = button.dataset.tool;
-    button.classList.toggle("is-selected-tool", state.tool === "line" && key === "line");
+    const active =
+      (state.tool === "line" && key === "line") || (state.tool === "pan" && key === "select");
+    button.classList.toggle("is-selected-tool", active);
   }
-  document.getElementById("viewport").classList.toggle(
-    "is-line-tool",
-    state.tool === "line"
-  );
+  const viewport = document.getElementById("viewport");
+  viewport.classList.toggle("is-line-tool", state.tool === "line");
+  viewport.classList.toggle("is-pan-tool", state.tool === "pan");
 }
 
 // ------------------------------------------------------------------ globals
@@ -1469,6 +1491,16 @@ function wireGlobalEvents() {
   window.addEventListener("mn:pick-image", (event) => {
     const cardId = event.detail.cardId;
     pickFile("image/*", (file) => attachImage(cardId, file));
+  });
+
+  window.addEventListener("mn:pick-board-banner", (event) => {
+    const cardId = event.detail.cardId;
+    pickFile("image/*", (file) => attachBoardImage(cardId, file, "banner"));
+  });
+
+  window.addEventListener("mn:pick-board-icon", (event) => {
+    const cardId = event.detail.cardId;
+    pickFile("image/*", (file) => attachBoardImage(cardId, file, "icon"));
   });
 
   window.addEventListener("mn:open-document", (event) => {
@@ -1544,7 +1576,7 @@ function onShortcut(event) {
   if (event.key === "Escape") {
     closeTransient();
     if (typing) return;
-    if (state.tool === "line") {
+    if (state.tool === "line" || state.tool === "pan") {
       state.tool = "select";
       state.lineFrom = null;
       notify("tool");
@@ -2136,6 +2168,29 @@ window.addEventListener("mn:open-menu", (event) => {
       items.push({ type: "sep" });
       if (isBoard) {
         items.push({ text: "Open board", kbd: "Enter", onClick: () => openBoardCard(card) });
+        if (!card.locked) {
+          items.push({ type: "sep" });
+          items.push({
+            text: card.banner ? "Change banner image" : "Add banner image",
+            onClick: () => pickFile("image/*", (file) => attachBoardImage(card.id, file, "banner")),
+          });
+          if (card.banner) {
+            items.push({
+              text: "Remove banner image",
+              onClick: () => removeBoardImage(card.id, "banner"),
+            });
+          }
+          items.push({
+            text: card.icon ? "Change icon image" : "Add icon image",
+            onClick: () => pickFile("image/*", (file) => attachBoardImage(card.id, file, "icon")),
+          });
+          if (card.icon) {
+            items.push({
+              text: "Remove icon image",
+              onClick: () => removeBoardImage(card.id, "icon"),
+            });
+          }
+        }
         items.push({ type: "sep" });
       }
       if (!card.locked && card.type === "note") {

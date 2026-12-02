@@ -20,9 +20,39 @@ export const PREVIEW_TYPE_COLORS = {
   column: "var(--ky-palette-black-6, #fdfdfd)",
 };
 
-export function paintBoardPreview(container, doc, { emptyLabel = "Empty board", maxScale = 0.16 } = {}) {
+// A dense board can hold hundreds of cards; drawing every one into a thumbnail spends DOM nodes and
+// paint time for pixels nobody can resolve. The first cards are enough to read the layout.
+const MAX_PREVIEW_SHAPES = 80;
+
+// Keep the preview cache bounded so a long session with many boards does not retain every parsed
+// document forever.
+export function rememberPreview(cache, key, value, limit = 40) {
+  cache.set(key, value);
+  while (cache.size > limit) cache.delete(cache.keys().next().value);
+}
+
+export function paintBoardPreview(
+  container,
+  doc,
+  { emptyLabel = "Empty board", maxScale = 0.16, imageSrc = null } = {}
+) {
   if (!container) return;
   container.innerHTML = "";
+  // A user-provided banner replaces the generated preview. GIFs keep their animation because the
+  // browser decodes the original bytes instead of a canvas snapshot.
+  if (typeof imageSrc === "string" && imageSrc) {
+    container.classList.remove("is-empty");
+    container.classList.add("has-image");
+    const image = document.createElement("img");
+    image.className = "mn-board-preview-image";
+    image.src = imageSrc;
+    image.alt = "";
+    image.decoding = "async";
+    image.loading = "lazy";
+    container.append(image);
+    return;
+  }
+  container.classList.remove("has-image");
   const cards = ((doc && doc.cards) || []).filter(
     (card) => !isTemporarilyDisabledType(card.type)
   );
@@ -47,7 +77,7 @@ export function paintBoardPreview(container, doc, { emptyLabel = "Empty board", 
     (height - pad * 2) / Math.max(1, maxY - minY),
     maxScale
   );
-  for (const card of cards) {
+  for (const card of cards.slice(0, MAX_PREVIEW_SHAPES)) {
     const shape = document.createElement("span");
     shape.className = "mn-project-shape";
     shape.style.left = `${pad + (card.x - minX) * scale}px`;

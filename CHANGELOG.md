@@ -11,6 +11,47 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-02
+
+Board cards become richer and lighter: an imported banner and a large icon replace the old small
+glyph, image conversion moves into Rust, the new Select tool pans the canvas while cards stay
+draggable, and the cross-platform test build is one workflow.
+
+### Added
+
+- **Select tool** in the rail: arm it and drag empty canvas to pull the board in every direction (a
+  grab cursor shows the mode), instead of relying on Space + drag, middle drag or a horizontal wheel.
+  Escape or choosing another tool returns to normal selection.
+- Card selection keeps working while that tool is armed, so Shift-click or Shift + drag still builds
+  a multi-selection and dragging one selected card moves the whole group.
+- Clicking empty canvas clears the selection, and Ctrl+Z undoes a card or group move.
+- **Board banner image** on every nested board card. Import a PNG, JPEG/JFIF, GIF or WebP; the image
+  fills the 2:1 banner and animated GIFs keep their animation. Without a banner the card keeps the
+  generated preview of the board contents.
+- **Large board icon image.** The former 20 px glyph next to the board title is now a 44 px target
+  that accepts an imported image, and the right-click menu offers add, change and remove for both
+  images.
+- `tools/test-board-banner.mjs` covers the banner, the icon, persistence across reloads and the
+  fallback preview.
+- `try-build.yml` builds Windows, Linux and macOS installers from one manual run or from a push to
+  the version branch, so a branch can be tested before a release.
+
+### Changed
+
+- Banner and icon images are decoded, downscaled and re-encoded in Rust (`prepare_board_image`)
+  before they reach the WebView, which keeps large photos out of the JavaScript heap. Animated GIF
+  and SVG inputs are passed through unchanged.
+- The release profile now sets `opt-level = 3` and `panic = "abort"` for a smaller, faster binary.
+- Table header scrolling is coalesced to one style write per animation frame instead of one per
+  scroll event.
+- Double-click while the Select tool is armed no longer creates a note or opens a card editor, so a
+  pan drag cannot be interrupted by an accidental edit.
+
+### Removed
+
+- Unreferenced `tools/preview.mjs`, Windows-only `scripts/screenshot.ps1`, and the redundant
+  manual-only `desktop-matrix.yml` workflow.
+
 ## [0.37.2] - 2026-11-30
 
 Local-only maintenance release: the Workspace popover returns as a purely local board switcher, and

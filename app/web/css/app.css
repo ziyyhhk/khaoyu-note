@@ -308,8 +308,13 @@ body.ky-scope {
   cursor: grabbing;
 }
 
-.mn-viewport.is-space {
+.mn-viewport.is-space,
+.mn-viewport.is-pan-tool {
   cursor: grab;
+}
+
+.mn-viewport.is-pan-tool.is-panning {
+  cursor: grabbing;
 }
 
 .mn-world {
@@ -1179,6 +1184,7 @@ body.ky-scope {
 }
 
 .mn-board-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -1211,7 +1217,45 @@ body.ky-scope {
   place-items: center;
 }
 
-.mn-board-card:hover .mn-board-preview {
+.mn-board-preview.has-image {
+  flex: none;
+  min-height: 0;
+  aspect-ratio: 2 / 1;
+  background-image: none;
+}
+
+.mn-board-preview-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mn-board-banner-edit {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--ky-stroke);
+  border-radius: 6px;
+  background: var(--ky-palette-black-7, #fff);
+  color: var(--ky-muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.mn-board-card:hover .mn-board-banner-edit,
+.mn-board-card:focus-within .mn-board-banner-edit {
+  opacity: 1;
+}
+
+.mn-board-card:hover .mn-board-preview:not(.has-image) {
   background-color: var(--ky-control);
 }
 
@@ -1222,19 +1266,34 @@ body.ky-scope {
 .mn-board-meta {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 12px 9px;
+  gap: 10px;
+  padding: 8px 10px 10px;
 }
 
 .mn-board-meta-icon {
   display: grid;
   place-items: center;
   flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 10px;
   background: var(--ky-control);
   color: var(--ky-muted);
+  cursor: pointer;
+}
+
+.mn-board-meta-icon.has-image {
+  background: var(--ky-palette-black-2, #f0f0f0);
+}
+
+.mn-board-meta-icon-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .mn-board-card-title {
