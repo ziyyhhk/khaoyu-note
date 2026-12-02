@@ -150,7 +150,7 @@ cmd /c "call ""C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\
     html: `
       <table>
         <tr><th>Action</th><th>Shortcut</th></tr>
-        <tr><td>Pan</td><td>Space + drag, middle drag or wheel</td></tr>
+        <tr><td>Pan</td><td>Select (mouse) tool + left drag, Space + drag, middle drag or wheel</td></tr>
         <tr><td>Zoom</td><td>Ctrl + wheel or Ctrl + / -</td></tr>
         <tr><td>Zoom to 100%</td><td>Ctrl + 0</td></tr>
         <tr><td>Undo / redo</td><td>Ctrl + Z / Ctrl + Shift + Z</td></tr>

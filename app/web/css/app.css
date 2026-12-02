@@ -308,8 +308,15 @@ body.ky-scope {
   cursor: grabbing;
 }
 
-.mn-viewport.is-space {
+.mn-viewport.is-space,
+.mn-viewport.is-pan-tool,
+.mn-viewport.is-pan-tool .mn-card {
   cursor: grab;
+}
+
+.mn-viewport.is-pan-tool.is-panning,
+.mn-viewport.is-pan-tool.is-panning .mn-card {
+  cursor: grabbing;
 }
 
 .mn-world {

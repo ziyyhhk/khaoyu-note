@@ -51,6 +51,7 @@ export const ICONS = {
   upload: P('<path d="M12 16V4"/><path d="M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 15v3.5a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V15"/>'),
   download: P('<path d="M12 4v11"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/>'),
   pointer: P('<path d="M6.8 4.2 19.4 12l-5.6 1.8 2 5.4-2.4 1-2.1-5.4-4.5 4z" stroke-width="2.1"/>'),
+  select: P('<rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 6.5v3.5"/>'),
   eraser: P('<path d="M8.5 19H20"/><path d="M5.7 15.4 14.1 7a2.2 2.2 0 0 1 3.1 0l2.8 2.8a2.2 2.2 0 0 1 0 3.1L12.5 20H8.3l-2.6-2.6a1.4 1.4 0 0 1 0-2Z"/>'),
   draw: P('<path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1Z"/><path d="M14.5 6.5l3 3"/>'),
   trash: P('<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/>'),

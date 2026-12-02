@@ -286,7 +286,7 @@ function onViewportMouseDown(event) {
 function onPointerDown(event) {
   if (!state.board) return;
   if (state.readOnly) {
-    if (event.button === 1 || (event.button === 0 && spaceHeld)) {
+    if (event.button === 1 || (event.button === 0 && (spaceHeld || state.tool === "pan"))) {
       event.preventDefault();
       beginPan(event);
     }
@@ -310,6 +310,19 @@ function onPointerDown(event) {
     // Overlay scrollbars take no layout space, so reserve the right and bottom edge for the thumb.
     if (event.clientX >= rect.right - 14 || event.clientY >= rect.bottom - 14) return;
   }
+  // The Select (mouse) tool turns the whole canvas into a grab surface so the board can be pulled
+  // left, right, up and down. Form fields keep their normal behaviour so text stays editable.
+  if (event.button === 0 && state.tool === "pan") {
+    const editable = event.target.closest(
+      "input, textarea, select, [contenteditable='true']"
+    );
+    if (!editable) {
+      event.preventDefault();
+      beginPan(event);
+      return;
+    }
+  }
+
   const kanbanRow = event.target.closest("[data-kanban-item-row]");
   if (kanbanRow) {
     if (event.button === 0 && !event.target.closest("input, button")) {
@@ -1577,6 +1590,7 @@ function applyWheelView() {
 function onViewportDblClick(event) {
   if (state.readOnly) return;
   if (!state.board) return;
+  if (state.tool === "pan") return;
   if (event.target.closest(".mn-zoom")) return;
   if (event.target.closest(".mn-card")) return;
   const point = worldOf(event);
@@ -1585,6 +1599,7 @@ function onViewportDblClick(event) {
 
 function onCardDblClick(event) {
   if (state.readOnly) return;
+  if (state.tool === "pan") return;
   const cardEl = event.target.closest(".mn-card");
   if (!cardEl || !state.board) return;
   const card = getCard(state.board, cardEl.dataset.id);

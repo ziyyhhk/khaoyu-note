@@ -11,6 +11,17 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+### Added
+
+- **Select tool** in the rail: arm it and hold the left mouse button to drag the board in every
+  direction (a grab cursor shows the mode), instead of relying on Space + drag, middle drag or a
+  horizontal wheel. Escape, a second click or choosing another tool returns to normal selection.
+
+### Changed
+
+- Double-click while the Select tool is armed no longer creates a note or opens a card editor, so a
+  pan drag cannot be interrupted by an accidental edit.
+
 ## [0.38.0] - 2026-12-02
 
 Board cards become richer and lighter: an imported banner and a large icon replace the old small

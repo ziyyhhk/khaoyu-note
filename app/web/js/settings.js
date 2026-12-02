@@ -108,6 +108,7 @@ const TOOL_LABELS = [
   ["image", "Add image"],
   ["upload", "Upload"],
   ["draw", "Draw"],
+  ["select", "Select"],
 ];
 
 let settings = { ...DEFAULT_SETTINGS };

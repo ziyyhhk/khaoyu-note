@@ -111,6 +111,7 @@ const TOOLS = [
   { key: "image", label: "Image", shortcut: "I" },
   { key: "upload", label: "Upload", shortcut: "W" },
   { key: "draw", label: "Draw", shortcut: "R" },
+  { key: "select", label: "Select", shortcut: "" },
 ];
 
 function toolLabel(tool) {
@@ -500,6 +501,10 @@ function createToolFromDrop(key, clientX, clientY, columnId = null) {
     toast("Drop a file onto the canvas to upload it.");
     return;
   }
+  if (key === "select") {
+    toast("Select tool: hold left click and drag the board to pan.");
+    return;
+  }
   if (key === "board") {
     createNestedBoardCard({ x: point.x - 130, y: point.y - 60 })
       .then((card) => {
@@ -722,6 +727,17 @@ function runTool(tool) {
     toast(disabled);
     return;
   }
+  if (tool.key === "select") {
+    // Selecting the mouse tool arms drag-to-pan; selecting it again returns to normal selection.
+    state.tool = state.tool === "pan" ? "select" : "pan";
+    state.lineFrom = null;
+    notify("tool");
+    return;
+  }
+  if (state.tool === "pan") {
+    state.tool = "select";
+    notify("tool");
+  }
   if (tool.key === "line") {
     state.tool = state.tool === "line" ? "select" : "line";
     state.lineFrom = null;
@@ -822,6 +838,7 @@ const TOOL_ICONS = {
   image: "image",
   upload: "upload",
   draw: "draw",
+  select: "select",
 };
 
 let performanceMode = false;
@@ -954,11 +971,13 @@ function buildCommands() {
   for (const tool of TOOLS) {
     if (toolDisabledReason(tool.key)) continue;
     const label =
-      tool.key === "upload"
-        ? "Upload file"
-        : tool.key === "draw"
-          ? "Draw freehand"
-          : `${t("menu.new")} ${toolLabel(tool)}`;
+      tool.key === "select"
+        ? toolLabel(tool)
+        : tool.key === "upload"
+          ? "Upload file"
+          : tool.key === "draw"
+            ? "Draw freehand"
+            : `${t("menu.new")} ${toolLabel(tool)}`;
     commands.push({
       id: `tool.${tool.key}`,
       label,
@@ -1440,12 +1459,13 @@ function startRenameBoard(crumb) {
 function updateToolState() {
   for (const button of refs.toolrail.querySelectorAll(".mn-tool")) {
     const key = button.dataset.tool;
-    button.classList.toggle("is-selected-tool", state.tool === "line" && key === "line");
+    const active =
+      (state.tool === "line" && key === "line") || (state.tool === "pan" && key === "select");
+    button.classList.toggle("is-selected-tool", active);
   }
-  document.getElementById("viewport").classList.toggle(
-    "is-line-tool",
-    state.tool === "line"
-  );
+  const viewport = document.getElementById("viewport");
+  viewport.classList.toggle("is-line-tool", state.tool === "line");
+  viewport.classList.toggle("is-pan-tool", state.tool === "pan");
 }
 
 // ------------------------------------------------------------------ globals
@@ -1556,7 +1576,7 @@ function onShortcut(event) {
   if (event.key === "Escape") {
     closeTransient();
     if (typing) return;
-    if (state.tool === "line") {
+    if (state.tool === "line" || state.tool === "pan") {
       state.tool = "select";
       state.lineFrom = null;
       notify("tool");
