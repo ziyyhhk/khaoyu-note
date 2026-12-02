@@ -310,19 +310,6 @@ function onPointerDown(event) {
     // Overlay scrollbars take no layout space, so reserve the right and bottom edge for the thumb.
     if (event.clientX >= rect.right - 14 || event.clientY >= rect.bottom - 14) return;
   }
-  // The Select (mouse) tool turns the whole canvas into a grab surface so the board can be pulled
-  // left, right, up and down. Form fields keep their normal behaviour so text stays editable.
-  if (event.button === 0 && state.tool === "pan") {
-    const editable = event.target.closest(
-      "input, textarea, select, [contenteditable='true']"
-    );
-    if (!editable) {
-      event.preventDefault();
-      beginPan(event);
-      return;
-    }
-  }
-
   const kanbanRow = event.target.closest("[data-kanban-item-row]");
   if (kanbanRow) {
     if (event.button === 0 && !event.target.closest("input, button")) {
@@ -430,6 +417,14 @@ function onPointerDown(event) {
 
   if (event.button === 0) {
     if (pointerOnScrollbar(event)) return;
+    // The Select (mouse) tool pulls the board in every direction when the drag starts on empty
+    // canvas. Cards keep their normal press behaviour, so they can still be selected and moved
+    // (with the whole selection) while the tool is armed. Shift or Ctrl keeps the marquee.
+    if (state.tool === "pan" && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      beginPan(event);
+      return;
+    }
     if (!event.shiftKey && !event.metaKey) setSelection([]);
     beginMarquee(event);
   }
@@ -440,6 +435,9 @@ function beginPan(event) {
     type: "pan",
     startX: event.clientX,
     startY: event.clientY,
+    button: event.button,
+    shift: event.shiftKey,
+    meta: event.metaKey || event.ctrlKey,
     viewX: state.view.x,
     viewY: state.view.y,
   };
@@ -954,7 +952,23 @@ function onPointerUp(event) {
     current.el.remove();
     return;
   }
-  if (current.type === "pan") return;
+  if (current.type === "pan") {
+    // A click with no drag on empty canvas clears the selection while the Select tool is armed,
+    // like clicking empty canvas in the normal selection mode.
+    const still =
+      Math.abs(event.clientX - current.startX) < 4 && Math.abs(event.clientY - current.startY) < 4;
+    if (
+      still &&
+      state.tool === "pan" &&
+      current.button === 0 &&
+      !spaceHeld &&
+      !current.shift &&
+      !current.meta
+    ) {
+      setSelection([]);
+    }
+    return;
+  }
   if (current.type === "drag") {
     clearDragIndicators();
     for (const id of current.ids) {

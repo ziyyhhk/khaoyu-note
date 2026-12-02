@@ -13,9 +13,12 @@ from it without copying a commit list.
 
 ### Added
 
-- **Select tool** in the rail: arm it and hold the left mouse button to drag the board in every
-  direction (a grab cursor shows the mode), instead of relying on Space + drag, middle drag or a
-  horizontal wheel. Escape, a second click or choosing another tool returns to normal selection.
+- **Select tool** in the rail: arm it and drag empty canvas to pull the board in every direction (a
+  grab cursor shows the mode), instead of relying on Space + drag, middle drag or a horizontal wheel.
+  Escape or choosing another tool returns to normal selection.
+- Card selection keeps working while that tool is armed, so Shift-click or Shift + drag still builds
+  a multi-selection and dragging one selected card moves the whole group.
+- Clicking empty canvas clears the selection, and Ctrl+Z undoes a card or group move.
 
 ### Changed
 

@@ -502,7 +502,7 @@ function createToolFromDrop(key, clientX, clientY, columnId = null) {
     return;
   }
   if (key === "select") {
-    toast("Select tool: hold left click and drag the board to pan.");
+    toast("Select tool: drag empty canvas to pan; drag a card to move it, Shift-click to add cards.");
     return;
   }
   if (key === "board") {
