@@ -11,6 +11,12 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-02
+
+Board cards become richer and lighter: an imported banner and a large icon replace the old small
+glyph, image conversion moves into Rust, the new Select tool pans the canvas while cards stay
+draggable, and the cross-platform test build is one workflow.
+
 ### Added
 
 - **Select tool** in the rail: arm it and drag empty canvas to pull the board in every direction (a
@@ -19,19 +25,6 @@ from it without copying a commit list.
 - Card selection keeps working while that tool is armed, so Shift-click or Shift + drag still builds
   a multi-selection and dragging one selected card moves the whole group.
 - Clicking empty canvas clears the selection, and Ctrl+Z undoes a card or group move.
-
-### Changed
-
-- Double-click while the Select tool is armed no longer creates a note or opens a card editor, so a
-  pan drag cannot be interrupted by an accidental edit.
-
-## [0.38.0] - 2026-12-02
-
-Board cards become richer and lighter: an imported banner and a large icon replace the old small
-glyph, image conversion moves into Rust, and the cross-platform test build is one workflow.
-
-### Added
-
 - **Board banner image** on every nested board card. Import a PNG, JPEG/JFIF, GIF or WebP; the image
   fills the 2:1 banner and animated GIFs keep their animation. Without a banner the card keeps the
   generated preview of the board contents.
@@ -51,6 +44,8 @@ glyph, image conversion moves into Rust, and the cross-platform test build is on
 - The release profile now sets `opt-level = 3` and `panic = "abort"` for a smaller, faster binary.
 - Table header scrolling is coalesced to one style write per animation frame instead of one per
   scroll event.
+- Double-click while the Select tool is armed no longer creates a note or opens a card editor, so a
+  pan drag cannot be interrupted by an accidental edit.
 
 ### Removed
 

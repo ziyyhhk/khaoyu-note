@@ -21,8 +21,9 @@ step now fail the build if the removed self-hosted service returns. Checkboxes t
 Workspace refer to the local switcher, not the removed server workspaces.
 
 0.38.0 note (2026-12-02): nested board cards accept an imported banner and a large icon image, the
-image conversion runs in Rust, and `try-build.yml` produces a Windows, Linux and macOS installer from
-a branch for hands-on testing.
+image conversion runs in Rust, the Select tool pans the canvas while cards stay selectable and
+draggable, and `try-build.yml` produces a Windows, Linux and macOS installer from a branch for
+hands-on testing.
 
 ## Next release priorities
 
@@ -39,6 +40,9 @@ server; the sections are kept for reference and are no longer accepted as a rele
 - [x] **Board card banner and icon images.** Nested board cards accept an imported banner (PNG,
   JPEG/JFIF, GIF, WebP) and a 44 px icon image, both stored as local assets with the generated board
   preview as the fallback. Covered by `tools/test-board-banner.mjs`.
+- [x] **Select tool for canvas panning.** A mouse-icon tool in the rail turns empty-canvas drags into
+  four-direction panning while cards keep their normal selection and group drag, and moves stay
+  undoable with Ctrl+Z. Covered by `tools/test-pan-tool.mjs`.
 - [~] **External URL schemes in link cards.** Implemented on `0.36.1`: link cards keep custom schemes
   such as `khaoyunote://` instead of prefixing `https://`, and hand them to the OS handler through
   `open_external` (xdg-open / open / ShellExecuteW). A scheme outside `http, https, mailto` asks for
