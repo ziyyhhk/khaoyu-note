@@ -11,7 +11,7 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
-## [0.39.0] - 2026-12-06
+## [0.40.0] - 2026-12-06
 
 Text gets its own tools: a boxless Text card, font family and font size controls while editing, and
 a font picker with 100 families that are downloaded on demand or imported from your own font files.

@@ -152,6 +152,16 @@ export function sanitizeHtml(html) {
         if (child.tagName === "A" && attribute.name === "href") {
           const value = attribute.value || "";
           if (!/^https?:\/\//i.test(value)) child.removeAttribute("href");
+        } else if (child.tagName === "SPAN" && attribute.name === "style") {
+          // Rich text colors are the only inline style kept, and only as a plain color value.
+          const color = (attribute.value.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i) || [])[1]?.trim() || "";
+          const safe =
+            /^#[0-9a-f]{3,8}$/i.test(color) ||
+            /^rgba?\(\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*(?:[,/]\s*[\d.]+%?\s*)?\)$/i.test(
+              color
+            );
+          if (safe) child.setAttribute("style", `color: ${color}`);
+          else child.removeAttribute("style");
         } else {
           child.removeAttribute(attribute.name);
         }
@@ -403,11 +413,14 @@ function contentFor(card) {
     case "drawing": {
       const opacity = Math.min(1, Math.max(0, Number(card.strokeOpacity) || 1));
       const blend = String(card.blend || "source-over").replace(/[^a-z-]/g, "");
+      const strokeColor = /^#[0-9a-f]{3,8}$/i.test(String(card.strokeColor || ""))
+        ? card.strokeColor
+        : "currentColor";
       return `<svg class="mn-drawing"${
         blend !== "source-over" ? ` style="mix-blend-mode: ${blend}"` : ""
       } viewBox="0 0 ${card.w} ${card.h}" preserveAspectRatio="none" aria-hidden="true"><path d="${drawingPath(
         card
-      )}" fill="none" stroke="currentColor" stroke-width="${Number(card.strokeWidth) || 3}" stroke-opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
+      )}" fill="none" stroke="${strokeColor}" stroke-width="${Number(card.strokeWidth) || 3}" stroke-opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
     }
 
     case "sketch":

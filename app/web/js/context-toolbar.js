@@ -3,7 +3,7 @@
 import { icon } from "./icons.js";
 import { getCard, SECTION_COLORS } from "./model.js";
 import { checkpoint, markDirty, notify, state, subscribe } from "./store.js";
-import { syncCardHeight } from "./render.js";
+import { syncCardHeight, sanitizeHtml } from "./render.js";
 import {
   downloadFont,
   fontStack,
@@ -105,15 +105,30 @@ function renderBar() {
   const drawingSelected = document.querySelector('.mn-card.is-selected[data-type="drawing"]');
   if (state.tool === "draw" || drawingSelected) {
     bar.hidden = false;
+    const mode = state.drawMode || "pen";
+    const brush = ["pen", "pencil", "highlighter"].includes(mode);
     bar.innerHTML = `<span class="mn-context-group">${DRAW_MODES.map(
       (entry) =>
         `<button type="button" class="mn-context-btn${
-          (state.drawMode || "pen") === entry.mode ? " is-active" : ""
+          mode === entry.mode ? " is-active" : ""
         }" data-draw-mode="${entry.mode}" title="${entry.title}" aria-label="${entry.title}">${icon(
           entry.iconName,
           17
         )}</button>`
-    ).join("")}</span>`;
+    ).join("")}</span>${
+      brush
+        ? `<span class="mn-context-sep"></span><span class="mn-context-group mn-context-colors">${TEXT_COLORS.map(
+            (entry) =>
+              `<button type="button" class="mn-context-swatch${
+                (state.drawColor || "") === entry.value ? " is-active" : ""
+              }${entry.value ? "" : " is-default"}" data-draw-color="${
+                entry.value
+              }" title="${entry.name}" aria-label="${entry.name}" style="--swatch:${
+                entry.value || "currentColor"
+              }"></button>`
+          ).join("")}</span>`
+        : ""
+    }`;
     return;
   }
   const target = editableTarget();
@@ -351,6 +366,13 @@ function onClick(event) {
     }
     return;
   }
+  const drawColor = event.target.closest("[data-draw-color]");
+  if (drawColor) {
+    state.drawColor = drawColor.dataset.drawColor;
+    notify("tool");
+    renderBar();
+    return;
+  }
   const drawButton = event.target.closest("[data-draw-mode]");
   if (drawButton) {
     if (state.tool !== "draw") {
@@ -370,7 +392,26 @@ function onClick(event) {
     const card = cardForTarget(target);
     const value = colorButton.dataset.textColor;
     if (target && card) {
-      applyTextStyle(target, card, { textColor: value });
+      const selection = window.getSelection();
+      const selected =
+        selection &&
+        selection.rangeCount &&
+        !selection.isCollapsed &&
+        target.contains(selection.anchorNode) &&
+        target.contains(selection.focusNode);
+      if (selected) {
+        // Only the highlighted words change color: the color becomes an inline span that the
+        // sanitizer keeps as a plain color declaration.
+        target.focus();
+        document.execCommand("styleWithCSS", false, true);
+        document.execCommand("foreColor", false, value || getComputedStyle(target).color);
+        card.text = target.innerText || "";
+        card.html = sanitizeHtml(target.innerHTML);
+        markDirty("save");
+        syncCardHeight(card);
+      } else {
+        applyTextStyle(target, card, { textColor: value });
+      }
       renderBar();
     }
     return;

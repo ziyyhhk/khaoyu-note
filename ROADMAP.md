@@ -25,7 +25,7 @@ image conversion runs in Rust, the Select tool pans the canvas while cards stay 
 draggable, and `try-build.yml` produces a Windows, Linux and macOS installer from a branch for
 hands-on testing.
 
-0.39.0 note (2026-12-06): text cards gain a font family and font size toolbar with a 100-family font
+0.40.0 note (2026-12-06): text cards gain a font family and font size toolbar with a 100-family font
 picker (download on first use or import your own font files), and the new boxless Text tool writes
 plain text without a note card around it.
 

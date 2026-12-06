@@ -1481,7 +1481,8 @@ function beginDrawGesture(event, mode) {
   svg.setAttribute("class", "mn-draw-preview");
   const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
   path.setAttribute("fill", "none");
-  path.setAttribute("stroke", "currentColor");
+  const strokeColor = state.drawColor || "";
+  path.setAttribute("stroke", strokeColor || "currentColor");
   path.setAttribute("stroke-width", String(brush.strokeWidth));
   path.setAttribute("stroke-opacity", String(brush.strokeOpacity));
   path.setAttribute("stroke-linecap", "round");
@@ -1489,7 +1490,7 @@ function beginDrawGesture(event, mode) {
   if (brush.blend !== "source-over") path.style.mixBlendMode = brush.blend;
   svg.append(path);
   cardsEl.append(svg);
-  gesture = { type: "draw", points: [point], path, svg, mode, ...brush };
+  gesture = { type: "draw", points: [point], path, svg, mode, strokeColor, ...brush };
 }
 
 function finishFreehand(current) {
@@ -1516,6 +1517,7 @@ function finishFreehand(current) {
     drawMode: current.mode || "pen",
     strokeOpacity: current.strokeOpacity ?? 1,
     blend: current.blend || "source-over",
+    strokeColor: current.strokeColor || "",
   });
 }
 
