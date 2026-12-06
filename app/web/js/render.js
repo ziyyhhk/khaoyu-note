@@ -1193,20 +1193,56 @@ function cardCenter(card) {
   return { x: card.x + card.w / 2, y: card.y + card.h / 2 };
 }
 
-function edgePoint(card, toward) {
-  const center = cardCenter(card);
+// Text cards draw their glyphs inside a padded box, and a heading centers a short word in a wide
+// card, so anchoring a connection to the card box leaves the arrow floating far from the words.
+// Measure the rendered text instead and use its bounds as the anchor, clamped to the card.
+const TEXT_ANCHOR_TYPES = new Set(["note", "heading", "text"]);
+
+function textAnchorRect(card, cache) {
+  if (!TEXT_ANCHOR_TYPES.has(card.type)) return card;
+  if (cache.has(card.id)) return cache.get(card.id);
+  cache.set(card.id, card);
+  const el = cardElement(card.id);
+  const textEl = el?.querySelector('[data-field="text"]');
+  if (!el || !textEl) return card;
+  const cardRect = el.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(textEl);
+  const textRect = range.getBoundingClientRect();
+  const zoom = state.view.zoom || 1;
+  const width = textRect.width / zoom;
+  const height = textRect.height / zoom;
+  if (width < 4 || height < 4) return card;
+  const anchor = {
+    x: card.x + (textRect.left - cardRect.left) / zoom,
+    y: card.y + (textRect.top - cardRect.top) / zoom,
+    w: width,
+    h: height,
+  };
+  // A broken range must never push the endpoint outside the card.
+  anchor.x = Math.max(card.x, Math.min(anchor.x, card.x + card.w));
+  anchor.y = Math.max(card.y, Math.min(anchor.y, card.y + card.h));
+  anchor.w = Math.min(anchor.w, card.x + card.w - anchor.x);
+  anchor.h = Math.min(anchor.h, card.y + card.h - anchor.y);
+  cache.set(card.id, anchor);
+  return anchor;
+}
+
+function edgePoint(card, toward, cache) {
+  const anchor = cache ? textAnchorRect(card, cache) : card;
+  const center = cardCenter(anchor);
   let dx = toward.x - center.x;
   let dy = toward.y - center.y;
   if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) dx = 1;
-  const halfW = Math.max(0.001, card.w / 2);
-  const halfH = Math.max(0.001, card.h / 2);
+  const halfW = Math.max(0.001, anchor.w / 2);
+  const halfH = Math.max(0.001, anchor.h / 2);
   const scaleX = Math.abs(dx) > 0.001 ? halfW / Math.abs(dx) : Number.POSITIVE_INFINITY;
   const scaleY = Math.abs(dy) > 0.001 ? halfH / Math.abs(dy) : Number.POSITIVE_INFINITY;
   const scale = Math.min(scaleX, scaleY);
   return { x: center.x + dx * scale, y: center.y + dy * scale };
 }
 
-export function connectionGeometry(connection) {
+export function connectionGeometry(connection, cache) {
   const fromCard = connection.from ? getCard(state.board, connection.from) : null;
   const toCard = connection.to ? getCard(state.board, connection.to) : null;
   const fromFree = connection.fromPoint;
@@ -1216,14 +1252,14 @@ export function connectionGeometry(connection) {
   if (fromCard && toCard) {
     const startToward = connection.curve || cardCenter(toCard);
     const endToward = connection.curve || cardCenter(fromCard);
-    start = edgePoint(fromCard, startToward);
-    end = edgePoint(toCard, endToward);
+    start = edgePoint(fromCard, startToward, cache);
+    end = edgePoint(toCard, endToward, cache);
   } else if (fromCard && toFree) {
-    start = edgePoint(fromCard, connection.curve || toFree);
+    start = edgePoint(fromCard, connection.curve || toFree, cache);
     end = toFree;
   } else if (toCard && fromFree) {
     start = fromFree;
-    end = edgePoint(toCard, connection.curve || fromFree);
+    end = edgePoint(toCard, connection.curve || fromFree, cache);
   } else {
     start = fromFree || { x: 0, y: 0 };
     end = toFree || { x: 0, y: 0 };
@@ -1248,6 +1284,8 @@ export function renderConnections() {
   const hitPaths = [];
   const lines = [];
   const handles = [];
+  // One measurement per connected card per render; text bounds need a Range layout read.
+  const anchorCache = new Map();
   for (const connection of connections) {
     if (
       (connection.from && !visibleIds.has(connection.from)) ||
@@ -1255,7 +1293,7 @@ export function renderConnections() {
     ) {
       continue;
     }
-    const geometry = connectionGeometry(connection);
+    const geometry = connectionGeometry(connection, anchorCache);
     const { start, end, control } = geometry;
     const d = control
       ? `M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`

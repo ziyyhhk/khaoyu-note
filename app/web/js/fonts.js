@@ -31,6 +31,27 @@ export const FONT_CATALOG = [
 ];
 
 const STORAGE_KEY = "ky.fonts";
+const RECENT_KEY = "ky.fonts.recent";
+const RECENT_LIMIT = 6;
+
+export function recentFonts() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed.filter((family) => typeof family === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberFont(family) {
+  if (!family) return;
+  const recent = [family, ...recentFonts().filter((entry) => entry !== family)].slice(0, RECENT_LIMIT);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recent));
+  } catch {
+    /* private mode */
+  }
+}
 
 function storedFonts() {
   try {

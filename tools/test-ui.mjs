@@ -3085,6 +3085,36 @@ check(
   String(middlePasteBlocked)
 );
 
+// ---------------------------------------------------------------- presentation mode
+const presentationBefore = await page.evaluate(() => ({
+  presenting: document.body.classList.contains("is-presenting"),
+  rail: getComputedStyle(document.getElementById("toolrail")).display,
+}));
+await page.evaluate(async () => {
+  const ui = await import("/js/ui.js");
+  ui.togglePresentation(true);
+});
+await page.waitForTimeout(350);
+const presented = await page.evaluate(() => ({
+  presenting: document.body.classList.contains("is-presenting"),
+  rail: getComputedStyle(document.getElementById("toolrail")).display,
+  menubar: getComputedStyle(document.querySelector(".mn-menubar")).display,
+}));
+check(
+  "Presentation mode hides the chrome",
+  !presentationBefore.presenting &&
+    presented.presenting &&
+    presented.rail === "none" &&
+    presented.menubar === "none",
+  JSON.stringify({ presentationBefore, presented })
+);
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
+check(
+  "Escape leaves presentation mode",
+  !(await page.evaluate(() => document.body.classList.contains("is-presenting")))
+);
+
 check("No runtime errors", errors.length === 0, errors.slice(0, 4).join(" | "));
 
 const failed = results.filter((entry) => !entry.ok);

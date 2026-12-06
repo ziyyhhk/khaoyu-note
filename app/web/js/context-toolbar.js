@@ -9,6 +9,8 @@ import {
   fontStack,
   importFontFile,
   isFontAvailable,
+  recentFonts,
+  rememberFont,
   FONT_CATALOG,
 } from "./fonts.js";
 
@@ -217,26 +219,35 @@ function openFontDialog() {
   const renderList = () => {
     const query = el.querySelector(".mn-font-search").value.trim().toLowerCase();
     const families = FONT_CATALOG.filter((family) => family.toLowerCase().includes(query));
-    list.innerHTML = families
-      .map((family) => {
-        const available = isFontAvailable(family);
-        const current = (card.fontFamily || "") === family;
-        return `<div class="mn-font-row${available ? "" : " is-locked"}${current ? " is-current" : ""}">
-          <span class="mn-font-name"${
-            available ? ` style="font-family: '${safeStyleValue(family)}'"` : ""
-          }>${escapeText(family)}</span>
-          ${
-            available
-              ? `<button type="button" class="mn-font-action" data-font-pick="${escapeText(
-                  family
-                )}"${current ? " disabled" : ""}>${current ? "Current" : "Use"}</button>`
-              : `<button type="button" class="mn-font-action" data-font-download="${escapeText(
-                  family
-                )}">Download</button>`
-          }
-        </div>`;
-      })
-      .join("");
+    const recent = recentFonts().filter(
+      (family) => families.includes(family) && isFontAvailable(family)
+    );
+    const row = (family) => {
+      const available = isFontAvailable(family);
+      const current = (card.fontFamily || "") === family;
+      return `<div class="mn-font-row${available ? "" : " is-locked"}${current ? " is-current" : ""}">
+        <span class="mn-font-name"${
+          available ? ` style="font-family: '${safeStyleValue(family)}'"` : ""
+        }>${escapeText(family)}</span>
+        ${
+          available
+            ? `<button type="button" class="mn-font-action" data-font-pick="${escapeText(
+                family
+              )}"${current ? " disabled" : ""}>${current ? "Current" : "Use"}</button>`
+            : `<button type="button" class="mn-font-action" data-font-download="${escapeText(
+                family
+              )}">Download</button>`
+        }
+      </div>`;
+    };
+    list.innerHTML =
+      (recent.length
+        ? `<div class="mn-font-group">Recent</div>${recent.map(row).join("")}<div class="mn-font-group">All fonts</div>`
+        : "") +
+      families
+        .filter((family) => !recent.includes(family))
+        .map(row)
+        .join("");
   };
 
   renderList();
@@ -250,6 +261,7 @@ function openFontDialog() {
     const pick = event.target.closest("[data-font-pick]");
     if (pick) {
       applyTextStyle(target, card, { fontFamily: pick.dataset.fontPick });
+      rememberFont(pick.dataset.fontPick);
       closeFontDialog();
       renderBar();
       return;

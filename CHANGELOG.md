@@ -22,14 +22,19 @@ a font picker with 100 families that are downloaded on demand or imported from y
 - **Font family and font size controls** in the contextual toolbar while editing note, heading or
   text cards. The chosen font and size are stored per card and survive reloads.
 - **Font picker** with 100 families: bundled fonts are ready to use, the rest download on first use
-  and stay cached locally, and **Import font** adds your own .ttf/.otf/.woff/.woff2 files.
+  and stay cached locally, and **Import font** adds your own .ttf/.otf/.woff/.woff2 files. Recently
+  used fonts appear at the top of the list.
+- **Presentation mode** from the command palette: hides the menu bar, top bar, tool rail and zoom controls and fits the whole board to the window. Escape returns to the editor.
 - `tools/test-text-font.mjs` covers the Text card, the size controls, the font picker and persistence.
 
 ### Changed
 
 - The text toolbar skips rebuilding itself when nothing it shows changed, instead of on every caret
   move while typing.
+- **Connections anchor to the visible text** of note, heading and text cards instead of the padded
+  card box, so an arrow starts and ends next to the words rather than floating inches away.
 - `khaoyu-note-mcp` accepts the new `text` card type.
+- `try-build.yml` builds every `0.*` version branch instead of only `0.38.0`.
 
 ## [0.38.0] - 2026-12-02
 

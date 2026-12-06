@@ -38,6 +38,18 @@ check("an empty start point is available", Boolean(empty), JSON.stringify(empty)
 const target = page.locator(".mn-card-heading").first();
 const targetBox = await target.boundingBox();
 const targetX = await target.evaluate((el) => parseFloat(el.style.left));
+// Connections anchor to the visible text, not the padded card box, so the expected edge is the
+// text's left edge in world coordinates.
+const textX = await target.evaluate(async (el) => {
+  const text = el.querySelector('[data-field="text"]');
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  const textRect = range.getBoundingClientRect();
+  const cardRect = el.getBoundingClientRect();
+  const store = await import("/js/store.js");
+  const zoom = store.state.view.zoom || 1;
+  return parseFloat(el.style.left) + (textRect.left - cardRect.left) / zoom;
+});
 const midY = targetBox.y + targetBox.height / 2;
 
 async function drawLine(endX, start) {
@@ -74,9 +86,9 @@ check("a second empty start point is available", Boolean(secondStart), JSON.stri
 
 const snappedEnd = await drawLine(targetBox.x - 5, secondStart);
 check(
-  "an endpoint 5 px away snaps to the card edge",
-  snappedEnd && Math.abs(snappedEnd.x - targetX) < 1.5,
-  JSON.stringify({ endX: snappedEnd?.x, cardX: targetX })
+  "an endpoint 5 px away snaps to the text edge",
+  snappedEnd && snappedEnd.x > targetX + 4 && Math.abs(snappedEnd.x - textX) < 4,
+  JSON.stringify({ endX: snappedEnd?.x, textX, cardX: targetX })
 );
 check("no runtime errors", errors.length === 0, errors.join(" | ").slice(0, 200));
 

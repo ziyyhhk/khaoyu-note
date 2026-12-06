@@ -308,6 +308,18 @@ body.ky-scope {
   cursor: grabbing;
 }
 
+/* Presentation mode: only the board stays visible until Esc. */
+body.is-presenting .mn-menubar,
+body.is-presenting .mn-topbar,
+body.is-presenting .mn-toolrail,
+body.is-presenting .mn-zoom {
+  display: none;
+}
+
+body.is-presenting .mn-viewport {
+  cursor: default;
+}
+
 .mn-viewport.is-space,
 .mn-viewport.is-pan-tool {
   cursor: grab;
@@ -5407,6 +5419,22 @@ html[data-reduce-motion="true"] .mn-cards * {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.mn-font-group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 8px 4px;
+  background: var(--ky-popup-bg);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ky-soft);
+}
+
+.mn-font-group + .mn-font-group {
+  position: static;
 }
 
 .mn-font-row {
