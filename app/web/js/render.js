@@ -1193,10 +1193,9 @@ function cardCenter(card) {
   return { x: card.x + card.w / 2, y: card.y + card.h / 2 };
 }
 
-// Text cards draw their glyphs inside a padded box, and a heading centers a short word in a wide
-// card, so anchoring a connection to the card box leaves the arrow floating far from the words.
-// Measure the rendered text instead and use its bounds as the anchor, clamped to the card.
-const TEXT_ANCHOR_TYPES = new Set(["note", "heading", "text"]);
+// Only the boxless Text card anchors to its glyphs. Notes, headings and every other card keep the
+// normal card-edge anchor, which is what the rest of the board expects.
+const TEXT_ANCHOR_TYPES = new Set(["text"]);
 
 function textAnchorRect(card, cache) {
   if (!TEXT_ANCHOR_TYPES.has(card.type)) return card;
@@ -1219,6 +1218,12 @@ function textAnchorRect(card, cache) {
     w: width,
     h: height,
   };
+  // Small breathing gap: the arrow should sit next to the text, not touch the glyphs.
+  const margin = 6 / zoom;
+  anchor.x -= margin;
+  anchor.y -= margin;
+  anchor.w += margin * 2;
+  anchor.h += margin * 2;
   // A broken range must never push the endpoint outside the card.
   anchor.x = Math.max(card.x, Math.min(anchor.x, card.x + card.w));
   anchor.y = Math.max(card.y, Math.min(anchor.y, card.y + card.h));

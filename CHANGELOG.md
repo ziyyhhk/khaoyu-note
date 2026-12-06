@@ -31,8 +31,8 @@ a font picker with 100 families that are downloaded on demand or imported from y
 
 - The text toolbar skips rebuilding itself when nothing it shows changed, instead of on every caret
   move while typing.
-- **Connections anchor to the visible text** of note, heading and text cards instead of the padded
-  card box, so an arrow starts and ends next to the words rather than floating inches away.
+- **Connections hug the Text card** and leave a small gap around its glyphs, while notes, headings
+  and every other card keep the normal card-edge anchor.
 - `khaoyu-note-mcp` accepts the new `text` card type.
 - `try-build.yml` builds every `0.*` version branch instead of only `0.38.0`.
 
