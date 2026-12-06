@@ -164,6 +164,8 @@ fn dispatch(conn: &Connection, name: &str, args: &Value) -> Result<Value, String
         "connect_cards" => tool_connect_cards(conn, args),
         "search" => tool_search(conn, args),
         "list_comments" => tool_list_comments(conn, args),
+        "list_cards" => tool_list_cards(conn, args),
+        "create_cards" => tool_create_cards(conn, args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -360,6 +362,34 @@ fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "list_cards",
+            "description": "List the cards of a board, optionally filtered by card type or parent card.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "type": { "type": "string", "enum": CARD_TYPES },
+                    "parent_id": { "type": "string" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["board_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "create_cards",
+            "description": "Create several cards on a board in one call. Each item takes the same fields as create_card.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "cards": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["board_id", "cards"],
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -549,6 +579,74 @@ fn tool_create_card(conn: &Connection, args: &Value) -> Result<Value, String> {
     cards.push(card.clone());
     save_doc(conn, &mut doc)?;
     Ok(json!({ "board_id": board_id, "card": card }))
+}
+
+fn tool_list_cards(conn: &Connection, args: &Value) -> Result<Value, String> {
+    let board_id = required_str(args, "board_id")?;
+    let type_filter = optional_str(args, "type");
+    let parent_filter = optional_str(args, "parent_id");
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(200)
+        .clamp(1, 1000) as usize;
+    let doc = load_doc(conn, board_id)?;
+    let mut cards = Vec::new();
+    if let Some(list) = doc.get("cards").and_then(Value::as_array) {
+        for card in list {
+            if let Some(wanted) = type_filter.as_deref() {
+                if card.get("type").and_then(Value::as_str) != Some(wanted) {
+                    continue;
+                }
+            }
+            if let Some(parent) = parent_filter.as_deref() {
+                if card.get("parentId").and_then(Value::as_str) != Some(parent) {
+                    continue;
+                }
+            }
+            cards.push(card.clone());
+            if cards.len() >= limit {
+                break;
+            }
+        }
+    }
+    Ok(json!({ "board_id": board_id, "count": cards.len(), "cards": cards }))
+}
+
+fn tool_create_cards(conn: &Connection, args: &Value) -> Result<Value, String> {
+    let board_id = required_str(args, "board_id")?;
+    let items = args
+        .get("cards")
+        .and_then(Value::as_array)
+        .ok_or("cards array required")?;
+    let mut doc = load_doc(conn, board_id)?;
+    let mut created = Vec::new();
+    for item in items {
+        let card_type = item
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or("each card needs a type")?;
+        if !CARD_TYPES.contains(&card_type) {
+            return Err(format!("unsupported card type: {card_type}"));
+        }
+        let mut card = new_card(&doc, card_type, item)?;
+        if let Some(fields) = item.get("fields").and_then(Value::as_object) {
+            for (key, value) in fields {
+                if key == "id" || key == "type" {
+                    continue;
+                }
+                card[key] = value.clone();
+            }
+        }
+        let cards = doc
+            .get_mut("cards")
+            .and_then(Value::as_array_mut)
+            .ok_or("board has no cards array")?;
+        cards.push(card.clone());
+        created.push(card);
+    }
+    save_doc(conn, &mut doc)?;
+    Ok(json!({ "board_id": board_id, "count": created.len(), "cards": created }))
 }
 
 fn tool_update_card(conn: &Connection, args: &Value) -> Result<Value, String> {

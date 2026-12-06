@@ -3661,6 +3661,34 @@ html[data-reduce-motion="true"] .mn-cards * {
   background: var(--ky-text);
 }
 
+.mn-draw-opacity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--ky-muted);
+}
+
+.mn-draw-opacity input {
+  width: 84px;
+}
+
+.mn-draw-opacity output {
+  min-width: 30px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mn-draw-blend {
+  margin-left: 6px;
+  padding: 3px 6px;
+  font-size: 11px;
+  border-radius: 6px;
+  border: 1px solid var(--ky-stroke);
+  background: transparent;
+  color: var(--ky-text);
+}
+
 .mn-draw-size:hover {
   background: var(--ky-control);
 }
@@ -5344,6 +5372,30 @@ html[data-reduce-motion="true"] .mn-cards * {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--ky-soft);
+}
+
+.mn-context-colors {
+  gap: 3px;
+  margin-left: 2px;
+}
+
+.mn-context-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--ky-text) 18%, transparent);
+  background: var(--swatch);
+  cursor: pointer;
+}
+
+.mn-context-swatch.is-default {
+  background: linear-gradient(135deg, transparent 44%, var(--ky-text) 44%, var(--ky-text) 56%, transparent 56%);
+}
+
+.mn-context-swatch.is-active {
+  outline: 2px solid var(--ky-accent);
+  outline-offset: 1px;
 }
 
 /* Font picker dialog opened from the contextual toolbar. */

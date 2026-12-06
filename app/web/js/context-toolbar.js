@@ -31,7 +31,19 @@ const FORMAT_BUTTONS = [
 const DRAW_MODES = [
   { mode: "move", iconName: "pointer", title: "Move" },
   { mode: "pen", iconName: "draw", title: "Pen" },
+  { mode: "pencil", iconName: "sketch", title: "Pencil" },
+  { mode: "highlighter", iconName: "color", title: "Highlighter" },
   { mode: "eraser", iconName: "eraser", title: "Eraser" },
+];
+
+const TEXT_COLORS = [
+  { name: "Default color", value: "" },
+  { name: "Red", value: "#D64545" },
+  { name: "Orange", value: "#E08A00" },
+  { name: "Green", value: "#2F8F46" },
+  { name: "Blue", value: "#2B6CB0" },
+  { name: "Purple", value: "#7B4FB0" },
+  { name: "Gray", value: "#6B7280" },
 ];
 
 export function initContextToolbar() {
@@ -116,7 +128,7 @@ function renderBar() {
   const size = Math.round(parseFloat(getComputedStyle(target).fontSize) || 13);
   // selectionchange fires on every caret move while typing; rebuilding the same toolbar HTML for
   // each one is wasted work, so skip when nothing the bar displays has changed.
-  const signature = `${card?.id || ""}|${card?.fontFamily || ""}|${card?.fontSize || ""}|${size}`;
+  const signature = `${card?.id || ""}|${card?.fontFamily || ""}|${card?.fontSize || ""}|${card?.textColor || ""}|${size}`;
   if (lastSignature === signature) {
     bar.dataset.signature = signature;
     return;
@@ -137,7 +149,15 @@ function renderBar() {
     <button type="button" class="mn-context-btn" data-font-size="-1" title="Smaller text" aria-label="Smaller text">A&minus;</button>
     <span class="mn-context-size" data-font-size-label>${size}</span>
     <button type="button" class="mn-context-btn" data-font-size="1" title="Larger text" aria-label="Larger text">A+</button>
-  </span>`;
+  </span>
+  <span class="mn-context-group mn-context-colors">${TEXT_COLORS.map(
+    (entry) =>
+      `<button type="button" class="mn-context-swatch${
+        (card?.textColor || "") === entry.value ? " is-active" : ""
+      }${entry.value ? "" : " is-default"}" data-text-color="${entry.value}" title="${
+        entry.name
+      }" aria-label="${entry.name}" style="--swatch:${entry.value || "currentColor"}"></button>`
+  ).join("")}</span>`;
 }
 
 function safeStyleValue(value) {
@@ -164,6 +184,7 @@ function applyTextStyle(target, card, changes) {
   const el =
     document.querySelector(`.mn-card[data-id="${card.id}"] [data-field="text"]`) || target;
   if (changes.fontFamily) el.style.fontFamily = fontStack(changes.fontFamily);
+  if (changes.textColor !== undefined) el.style.color = changes.textColor || "";
   if (changes.fontSize) {
     el.style.fontSize = `${changes.fontSize}px`;
     // The card styles ship fixed line-heights; scale them with the size or large text clips.
@@ -341,6 +362,17 @@ function onClick(event) {
       notify("tool");
     }
     renderBar();
+    return;
+  }
+  const colorButton = event.target.closest("[data-text-color]");
+  if (colorButton) {
+    const target = editableTarget();
+    const card = cardForTarget(target);
+    const value = colorButton.dataset.textColor;
+    if (target && card) {
+      applyTextStyle(target, card, { textColor: value });
+      renderBar();
+    }
     return;
   }
   const sizeButton = event.target.closest("[data-font-size]");

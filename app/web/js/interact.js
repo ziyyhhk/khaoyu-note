@@ -338,7 +338,7 @@ function onPointerDown(event) {
     const blocked = event.target.closest(
       "input, textarea, button, a, [contenteditable=true], [role=button]"
     );
-    if (!blocked && (mode === "pen" || mode === "eraser")) {
+    if (!blocked && ["pen", "pencil", "highlighter", "eraser"].includes(mode)) {
       event.preventDefault();
       beginDrawGesture(event, mode);
       return;
@@ -1469,24 +1469,33 @@ function beginDrawGesture(event, mode) {
     eraseDrawingAt(event);
     return;
   }
+  // Each brush keeps its own width, transparency and blend, stored on the drawing card.
+  const brush =
+    mode === "highlighter"
+      ? { strokeWidth: 14, strokeOpacity: 0.35, blend: "multiply" }
+      : mode === "pencil"
+        ? { strokeWidth: 2, strokeOpacity: 0.85, blend: "multiply" }
+        : { strokeWidth: 3, strokeOpacity: 1, blend: "source-over" };
   const point = worldOf(event);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "mn-draw-preview");
   const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
   path.setAttribute("fill", "none");
   path.setAttribute("stroke", "currentColor");
-  path.setAttribute("stroke-width", "3");
+  path.setAttribute("stroke-width", String(brush.strokeWidth));
+  path.setAttribute("stroke-opacity", String(brush.strokeOpacity));
   path.setAttribute("stroke-linecap", "round");
   path.setAttribute("stroke-linejoin", "round");
+  if (brush.blend !== "source-over") path.style.mixBlendMode = brush.blend;
   svg.append(path);
   cardsEl.append(svg);
-  gesture = { type: "draw", points: [point], path, svg };
+  gesture = { type: "draw", points: [point], path, svg, mode, ...brush };
 }
 
 function finishFreehand(current) {
   current.svg.remove();
   if (current.points.length < 2) return;
-  const strokeWidth = 3;
+  const strokeWidth = current.strokeWidth || 3;
   const pad = strokeWidth / 2 + 2;
   const xs = current.points.map((point) => point.x);
   const ys = current.points.map((point) => point.y);
@@ -1504,6 +1513,9 @@ function finishFreehand(current) {
     aspect: width / height,
     points,
     strokeWidth,
+    drawMode: current.mode || "pen",
+    strokeOpacity: current.strokeOpacity ?? 1,
+    blend: current.blend || "source-over",
   });
 }
 

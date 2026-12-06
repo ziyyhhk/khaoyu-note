@@ -25,6 +25,8 @@ a font picker with 100 families that are downloaded on demand or imported from y
   and stay cached locally, and **Import font** adds your own .ttf/.otf/.woff/.woff2 files. Recently
   used fonts appear at the top of the list.
 - **Presentation mode** from the command palette: hides the menu bar, top bar, tool rail and zoom controls and fits the whole board to the window. Escape returns to the editor.
+- **Text color** swatches in the text toolbar, stored per card like the font.
+- **Richer sketching**: a Marker brush plus an opacity slider and blend modes (Normal, Multiply, Screen, Darken, Lighten) for every sketch brush, and Pencil and Highlighter brushes for the Draw tool with their own width, opacity and blend.
 - `tools/test-text-font.mjs` covers the Text card, the size controls, the font picker and persistence.
 
 ### Changed
@@ -33,7 +35,7 @@ a font picker with 100 families that are downloaded on demand or imported from y
   move while typing.
 - **Connections hug the Text card** and leave a small gap around its glyphs, while notes, headings
   and every other card keep the normal card-edge anchor.
-- `khaoyu-note-mcp` accepts the new `text` card type.
+- `khaoyu-note-mcp` accepts the new `text` card type, and gains `list_cards` (filter by type or parent) and `create_cards` (batch creation in one save).
 - `try-build.yml` builds every `0.*` version branch instead of only `0.38.0`.
 
 ### Fixes

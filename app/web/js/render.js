@@ -122,6 +122,8 @@ function textStyleAttr(card) {
   }
   const size = Number(card.fontSize);
   if (size >= 6 && size <= 200) styles.push(`font-size: ${Math.round(size)}px`);
+  const color = String(card.textColor || "");
+  if (/^#[0-9a-f]{3,8}$/i.test(color)) styles.push(`color: ${color}`);
   return styles.length ? ` style="${styles.join("; ")}"` : "";
 }
 
@@ -398,10 +400,15 @@ function contentFor(card) {
       </div>`;
     }
 
-    case "drawing":
-      return `<svg class="mn-drawing" viewBox="0 0 ${card.w} ${card.h}" preserveAspectRatio="none" aria-hidden="true"><path d="${drawingPath(
+    case "drawing": {
+      const opacity = Math.min(1, Math.max(0, Number(card.strokeOpacity) || 1));
+      const blend = String(card.blend || "source-over").replace(/[^a-z-]/g, "");
+      return `<svg class="mn-drawing"${
+        blend !== "source-over" ? ` style="mix-blend-mode: ${blend}"` : ""
+      } viewBox="0 0 ${card.w} ${card.h}" preserveAspectRatio="none" aria-hidden="true"><path d="${drawingPath(
         card
-      )}" fill="none" stroke="currentColor" stroke-width="${Number(card.strokeWidth) || 3}" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
+      )}" fill="none" stroke="currentColor" stroke-width="${Number(card.strokeWidth) || 3}" stroke-opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
+    }
 
     case "sketch":
       return `<div class="mn-sketch">
@@ -1372,6 +1379,7 @@ export function paintSketch(el, card) {
     const isHighlight = stroke.tool === "highlighter";
     ctx.strokeStyle = stroke.color || (isHighlight ? accent : ink);
     ctx.globalAlpha = typeof stroke.a === "number" ? stroke.a : isHighlight ? 0.35 : 1;
+    ctx.globalCompositeOperation = stroke.blend || "source-over";
     ctx.lineWidth = Math.max(1, (stroke.w || 0.01) * cssWidth);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -1385,6 +1393,7 @@ export function paintSketch(el, card) {
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
   const hint = el.querySelector('[data-role="sketch-hint"]');
   if (hint) hint.hidden = (card.strokes || []).length > 0;
 }

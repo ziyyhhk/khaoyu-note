@@ -2784,9 +2784,9 @@ await page.keyboard.press("Escape");
 await page.click('.mn-tool[data-tool="draw"]');
 await page.waitForTimeout(400);
 check(
-  "Draw tool opens a contextual move, pen and eraser toolbar",
+  "Draw tool opens a contextual move, pen, pencil, highlighter and eraser toolbar",
   (await page.locator(".mn-context-bar").isVisible()) &&
-    (await page.locator("[data-draw-mode]").count()) === 3
+    (await page.locator("[data-draw-mode]").count()) === 5
 );
 await page.mouse.move(1220, 470);
 await page.mouse.down();
