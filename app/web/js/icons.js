@@ -45,6 +45,7 @@ export const ICONS = {
   map: P('<path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/>'),
   video: P('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M10.5 9.5l5 2.5-5 2.5z"/>'),
   heading: P('<path d="M6 5v14M18 5v14M6 12h12"/>'),
+  text: P('<path d="M5 6h14M12 6v13"/>'),
   image: P(
     '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4.5 17.5 9.5 13l4 3.5 3-2.5 3.5 3"/>'
   ),

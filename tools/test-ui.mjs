@@ -103,7 +103,7 @@ const railToolKeys = await page
   .evaluateAll((els) => els.map((el) => el.dataset.tool));
 check(
   "tool rail hides the temporarily disabled tools",
-  railToolKeys.length === 17,
+  railToolKeys.length === 18,
   String(railToolKeys.length)
 );
 check(
@@ -1800,11 +1800,16 @@ check(
     (await audioCard.locator('[data-action="edit-embed"]').count()) === 1
 );
 await audioCard.locator('[data-action="audio-toggle"]').click();
-await page.waitForTimeout(800);
-check(
-  "Audio player plays an uploaded file",
-  await audioCard.locator("audio").evaluate((audio) => audio.currentTime > 0 || audio.ended)
-);
+// Media decoding can take a moment on a busy machine; poll instead of relying on a fixed wait.
+const audioPlaying = await audioCard.locator("audio").evaluate(async (audio) => {
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    if (audio.currentTime > 0 || audio.ended) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+});
+check("Audio player plays an uploaded file", audioPlaying);
 const audioCardBox = await audioCard.boundingBox();
 const audioWrapBox = await audioCard.locator(".mn-audio").boundingBox();
 check(
@@ -2478,7 +2483,7 @@ await page.waitForTimeout(350);
 const toolLabels = await page.locator(".mn-tool-card-label").allInnerTexts();
 check(
   "Tools settings lists every tool including Section",
-  toolLabels.includes("Section") && !toolLabels.includes("Kanban") && toolLabels.length === 20,
+  toolLabels.includes("Section") && !toolLabels.includes("Kanban") && toolLabels.length === 21,
   `${toolLabels.length} labels, section=${toolLabels.includes("Section")}, kanban=${toolLabels.includes("Kanban")}`
 );
 const settingsToolKeys = await page
@@ -2495,7 +2500,7 @@ const toolsGridColumns = await page
 check("Tools are arranged in a two-column grid", toolsGridColumns === 2, String(toolsGridColumns));
 check(
   "Each tool card shows an icon before its name",
-  (await page.locator(".mn-tool-card-icon svg").count()) === 20
+  (await page.locator(".mn-tool-card-icon svg").count()) === 21
 );
 const disabledToolCards = await page.evaluate(() =>
   [...document.querySelectorAll(".mn-tool-card.is-disabled")].map((card) => ({

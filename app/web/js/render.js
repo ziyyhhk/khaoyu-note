@@ -112,6 +112,19 @@ function escapeHtml(value) {
     .replace(/"/g, "&quot;");
 }
 
+// Per-card typography for text cards. The values live on the card JSON, so they survive reloads and
+// sync, and are applied to the wrapper instead of the sanitized inner HTML.
+function textStyleAttr(card) {
+  const styles = [];
+  if (card.fontFamily) {
+    const family = String(card.fontFamily).replace(/['"\\<>]/g, "");
+    styles.push(`font-family: '${family}'`);
+  }
+  const size = Number(card.fontSize);
+  if (size >= 6 && size <= 200) styles.push(`font-size: ${Math.round(size)}px`);
+  return styles.length ? ` style="${styles.join("; ")}"` : "";
+}
+
 // Allowlist sanitizer for the rich text stored by the document editor.
 const ALLOWED_TAGS = new Set([
   "P", "DIV", "BR", "B", "STRONG", "I", "EM", "U", "S", "STRIKE",
@@ -163,13 +176,23 @@ function fieldInput(field, value, placeholder, cls = "") {
 function contentFor(card) {
   switch (card.type) {
     case "note":
-      return `<div class="mn-note-text" data-field="text" data-placeholder="Note" contenteditable="false">${
+      return `<div class="mn-note-text" data-field="text" data-placeholder="Note" contenteditable="false"${textStyleAttr(
+        card
+      )}>${
         card.html ? sanitizeHtml(card.html) : escapeHtml(card.text).replace(/\n/g, "<br>")
       }</div>`;
 
     case "heading":
-      return `<div class="mn-heading-text" data-field="text" data-placeholder="Heading" contenteditable="false">${
-        card.html ? sanitizeHtml(card.html) : escapeHtml(card.text)
+      return `<div class="mn-heading-text" data-field="text" data-placeholder="Heading" contenteditable="false"${textStyleAttr(
+        card
+      )}>${card.html ? sanitizeHtml(card.html) : escapeHtml(card.text)}</div>`;
+
+    case "text":
+      // Plain text without the note box: the same rich text, no card chrome.
+      return `<div class="mn-plain-text" data-field="text" data-placeholder="Text" contenteditable="false"${textStyleAttr(
+        card
+      )}>${
+        card.html ? sanitizeHtml(card.html) : escapeHtml(card.text).replace(/\n/g, "<br>")
       }</div>`;
 
     case "link": {

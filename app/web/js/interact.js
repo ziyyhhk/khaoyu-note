@@ -2168,7 +2168,7 @@ function onInput(event) {
     card[name] = field.innerText !== undefined && field.tagName !== "INPUT" ? field.innerText : field.value;
     markDirty("save");
     if (card.type === "document" && name === "text") updateWordCount(target, card.text);
-    if ((card.type === "note" || card.type === "heading") && name === "text") {
+    if ((card.type === "note" || card.type === "heading" || card.type === "text") && name === "text") {
       card.html = sanitizeHtml(field.innerHTML);
       syncCardHeight(card);
     }
@@ -2583,7 +2583,7 @@ function onFocusOut(event) {
     if (state.editing && state.editing.el === target) state.editing = null;
     const card = cardOfTarget(target);
     if (card) {
-      if (card.type === "note" || card.type === "heading") {
+      if (card.type === "note" || card.type === "heading" || card.type === "text") {
         if (target.matches('[data-field="text"]')) {
           card.text = target.innerText || "";
           card.html = sanitizeHtml(target.innerHTML);

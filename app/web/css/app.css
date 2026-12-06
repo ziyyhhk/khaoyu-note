@@ -459,6 +459,7 @@ body.ky-scope {
 
 .mn-note-text,
 .mn-heading-text,
+.mn-plain-text,
 .mn-doc-text {
   flex: 1 1 auto;
   min-height: 0;
@@ -499,6 +500,44 @@ body.ky-scope {
 }
 
 .mn-heading-text[contenteditable="true"] {
+  cursor: text;
+}
+
+/* text: a plain text card with no box, border or shadow - just the words on the board. */
+.mn-card.mn-card-text {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+  min-height: 0;
+}
+
+.mn-card.mn-card-text.is-selected {
+  box-shadow: none;
+  outline: 1px dashed var(--ky-accent, #5b6bd6);
+  outline-offset: 4px;
+  border-radius: 2px;
+}
+
+/* Performance mode restates a hairline on every card; the text card stays chrome-free. */
+html[data-performance="true"] .mn-card.mn-card-text {
+  box-shadow: none;
+}
+
+.mn-plain-text {
+  padding: 2px 4px;
+  font-size: 15px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mn-plain-text:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ky-soft);
+}
+
+.mn-plain-text[contenteditable="true"] {
   cursor: text;
 }
 
@@ -5276,6 +5315,143 @@ html[data-reduce-motion="true"] .mn-cards * {
   height: 18px;
   margin: 0 4px;
   background: var(--ky-stroke);
+}
+
+.mn-context-type {
+  gap: 2px;
+}
+
+.mn-context-font {
+  font-family: var(--mn-font-heading);
+  font-size: 15px;
+}
+
+.mn-context-size {
+  min-width: 22px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ky-soft);
+}
+
+/* Font picker dialog opened from the contextual toolbar. */
+.mn-font-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--ky-palette-black-11, #000) 28%, transparent);
+}
+
+.mn-font-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(70vh, 620px);
+  padding: 12px;
+  gap: 10px;
+  border-radius: var(--ky-radius-dialog, 14px);
+  background: var(--ky-popup-bg);
+  box-shadow: var(--ky-shadow-popup), var(--ky-hairline);
+}
+
+.mn-font-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.mn-font-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ky-stroke);
+  background: var(--ky-input-bg, transparent);
+  color: var(--ky-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.mn-font-import,
+.mn-font-close,
+.mn-font-action {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ky-stroke);
+  background: transparent;
+  color: var(--ky-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mn-font-close {
+  padding: 4px 9px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.mn-font-import:hover,
+.mn-font-close:hover,
+.mn-font-action:hover {
+  background: var(--ky-hover, rgba(0, 0, 0, 0.06));
+}
+
+.mn-font-list {
+  overflow-y: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mn-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+
+.mn-font-row:hover {
+  background: var(--ky-hover, rgba(0, 0, 0, 0.06));
+}
+
+.mn-font-row.is-current {
+  background: var(--ky-accent-soft, rgba(91, 107, 214, 0.12));
+}
+
+.mn-font-name {
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mn-font-row.is-locked .mn-font-name {
+  color: var(--ky-soft);
+  font-size: 13px;
+}
+
+.mn-font-action {
+  font-size: 11px;
+  padding: 3px 9px;
+}
+
+.mn-font-action[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mn-font-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ky-soft);
 }
 
 .mn-section-colors {

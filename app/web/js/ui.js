@@ -108,6 +108,7 @@ const TOOLS = [
   { key: "map", type: "map", label: "Map", shortcut: "P" },
   { key: "video", type: "video", label: "Video", shortcut: "V" },
   { key: "heading", type: "heading", label: "Heading", focus: '[data-field="text"]', shortcut: "H" },
+  { key: "text", type: "text", label: "Text", focus: '[data-field="text"]', shortcut: "F" },
   { key: "image", label: "Image", shortcut: "I" },
   { key: "upload", label: "Upload", shortcut: "W" },
   { key: "draw", label: "Draw", shortcut: "R" },
@@ -839,6 +840,7 @@ const TOOL_ICONS = {
   upload: "upload",
   draw: "draw",
   select: "select",
+  text: "text",
 };
 
 let performanceMode = false;
@@ -2338,6 +2340,7 @@ window.addEventListener("mn:open-menu", (event) => {
       ["todo", "New to-do", "T"],
       ["line", "New line", "A"],
       ["heading", "New heading", "H"],
+      ["text", "New text", "F"],
       ["board", "New board", "G"],
       ["column", "New column", "C"],
       ["comment", "New comment", "M"],

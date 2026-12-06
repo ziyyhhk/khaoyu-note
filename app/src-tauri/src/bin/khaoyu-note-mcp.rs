@@ -21,9 +21,9 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const CARD_TYPES: [&str; 16] = [
-    "note", "heading", "link", "todo", "document", "comment", "table", "color", "sketch", "image",
-    "audio", "video", "map", "file", "board", "column",
+const CARD_TYPES: [&str; 17] = [
+    "note", "heading", "text", "link", "todo", "document", "comment", "table", "color", "sketch",
+    "image", "audio", "video", "map", "file", "board", "column",
 ];
 
 fn main() {
