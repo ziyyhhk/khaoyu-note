@@ -36,6 +36,19 @@ a font picker with 100 families that are downloaded on demand or imported from y
 - `khaoyu-note-mcp` accepts the new `text` card type.
 - `try-build.yml` builds every `0.*` version branch instead of only `0.38.0`.
 
+### Fixes
+
+- Downloaded fonts now use the Latin subset, so a downloaded font actually applies to English text.
+- Trashing or converting a container takes its whole nested subtree, so cards can no longer be left
+  pointing at a deleted parent.
+- Line endpoints snap to the innermost card under the pointer instead of the enclosing column or
+  section.
+- Larger text keeps a matching line height instead of clipping, and text cards no longer reserve the
+  70 px minimum height.
+- Space still activates a focused button or link instead of arming board panning.
+- Pasting can be repeated without copying again, releasing a column clears every child's parent,
+  and dragging a connection midpoint uses the same text anchor as the rendered curve.
+
 ## [0.38.0] - 2026-12-02
 
 Board cards become richer and lighter: an imported banner and a large icon replace the old small

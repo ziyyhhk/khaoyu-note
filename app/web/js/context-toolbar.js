@@ -164,7 +164,11 @@ function applyTextStyle(target, card, changes) {
   const el =
     document.querySelector(`.mn-card[data-id="${card.id}"] [data-field="text"]`) || target;
   if (changes.fontFamily) el.style.fontFamily = fontStack(changes.fontFamily);
-  if (changes.fontSize) el.style.fontSize = `${changes.fontSize}px`;
+  if (changes.fontSize) {
+    el.style.fontSize = `${changes.fontSize}px`;
+    // The card styles ship fixed line-heights; scale them with the size or large text clips.
+    el.style.lineHeight = `${Math.round(changes.fontSize * 1.35)}px`;
+  }
   // "save" persists without re-rendering the board, so the edit session and the caret survive.
   markDirty("save");
   syncCardHeight(card);

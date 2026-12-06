@@ -152,12 +152,13 @@ export function canReleaseContainer(cardId) {
 export function releaseContainer(cardId) {
   if (!canReleaseContainer(cardId)) return 0;
   const container = getCard(state.board, cardId);
-  const children = columnChildren(state.board, container.id).filter(
-    (card) => !isTemporarilyDisabledType(card.type)
-  );
+  // Temporarily disabled children are hidden, but they must still be released: keeping their
+  // parentId would point them at a deleted column forever.
+  const allChildren = columnChildren(state.board, container.id);
+  const children = allChildren.filter((card) => !isTemporarilyDisabledType(card.type));
   checkpoint();
   let z = maxZ(state.board);
-  for (const child of children) {
+  for (const child of allChildren) {
     child.parentId = null;
     child.order = 0;
     child.z = ++z;
@@ -168,7 +169,7 @@ export function releaseContainer(cardId) {
   );
   setSelection(children.map((child) => child.id));
   markDirty("board");
-  return children.length;
+  return allChildren.length;
 }
 
 export function canWrapInSection(ids = []) {
@@ -262,21 +263,40 @@ export function moveCardsToTrash(ids) {
   if (!state.board || !ids.length) return 0;
   checkpoint();
   const remove = new Set(ids);
-  for (const card of state.board.cards) {
-    if (card.type === "column" && remove.has(card.id)) {
-      for (const child of state.board.cards) {
-        if (child.parentId === card.id) remove.add(child.id);
+  // A removed container takes its whole subtree. Expand until no new child appears, so a nested
+  // lane card never stays behind pointing at a trashed parent.
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const card of state.board.cards) {
+      if (card.parentId && remove.has(card.parentId) && !remove.has(card.id)) {
+        remove.add(card.id);
+        expanded = true;
       }
     }
   }
   const handled = new Set();
   const entries = [];
+  const descendantsOf = (id) => {
+    const out = [];
+    const stack = [id];
+    while (stack.length) {
+      const current = stack.pop();
+      for (const child of state.board.cards) {
+        if (child.parentId === current && !out.includes(child.id)) {
+          out.push(child.id);
+          stack.push(child.id);
+        }
+      }
+    }
+    return out;
+  };
   for (const card of state.board.cards) {
     if (!remove.has(card.id) || handled.has(card.id)) continue;
-    const group =
-      card.type === "column"
-        ? [card, ...state.board.cards.filter((child) => child.parentId === card.id)]
-        : [card];
+    const group = [
+      card,
+      ...descendantsOf(card.id).map((id) => state.board.cards.find((entry) => entry.id === id)),
+    ].filter(Boolean);
     group.forEach((item) => handled.add(item.id));
     const groupIds = new Set(group.map((item) => item.id));
     const connections = (state.board.connections || []).filter(
@@ -1042,7 +1062,6 @@ export function pasteCards() {
   checkpoint();
   const graph = cardClipboard;
   const ids = cloneGraph(graph, besideOffset(graph));
-  cardClipboard = null;
   setSelection(ids);
   markDirty("board");
   return ids.length;

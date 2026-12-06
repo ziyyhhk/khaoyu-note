@@ -117,7 +117,7 @@ function escapeHtml(value) {
 function textStyleAttr(card) {
   const styles = [];
   if (card.fontFamily) {
-    const family = String(card.fontFamily).replace(/['"\\<>]/g, "");
+    const family = String(card.fontFamily).replace(/['"\\<>&]/g, "");
     styles.push(`font-family: '${family}'`);
   }
   const size = Number(card.fontSize);
@@ -808,7 +808,7 @@ function measureHeights() {
     // offsetHeight/getBoundingClientRect reflect the CSS zoom, so normalise back to world pixels.
     const height = el.getBoundingClientRect().height / zoom;
     if (height > 0) {
-      const minimum = card.type === "audio" ? AUDIO_CARD_H : MIN_CARD_H;
+      const minimum = card.type === "audio" ? AUDIO_CARD_H : card.type === "text" ? 32 : MIN_CARD_H;
       card.h = Math.max(minimum, Math.round(height));
     }
   }
@@ -1017,7 +1017,7 @@ export function syncCardHeight(card) {
   } else {
     const height = el.getBoundingClientRect().height / (state.view.zoom || 1);
     if (height > 0) {
-      const minimum = card.type === "audio" ? AUDIO_CARD_H : MIN_CARD_H;
+      const minimum = card.type === "audio" ? AUDIO_CARD_H : card.type === "text" ? 32 : MIN_CARD_H;
       card.h = Math.max(minimum, Math.round(height));
     }
   }

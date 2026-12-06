@@ -138,7 +138,11 @@ export async function downloadFont(family) {
   const query = encodeURIComponent(family).replace(/%20/g, "+");
   const cssUrl = `https://fonts.googleapis.com/css2?family=${query}&display=swap`;
   const css = await (await fetch(cssUrl)).text();
-  const match = css.match(/url\((https:[^)]+\.woff2)\)/);
+  // Google serves one @font-face per unicode-range and latin comes last, so taking the first URL
+  // would download a subset without basic Latin glyphs.
+  const blocks = css.split("@font-face").slice(1);
+  const latin = blocks.find((block) => /unicode-range:[^;]*U\+0000/i.test(block)) || blocks[0] || css;
+  const match = latin.match(/url\((https:[^)]+\.woff2)\)/);
   if (!match) throw new Error("No downloadable file was found for this font.");
   const response = await fetch(match[1]);
   if (!response.ok) throw new Error("The font download failed.");

@@ -651,7 +651,7 @@ function onPointerMove(event) {
     }
     case "line-mid": {
       const world = worldOf(event);
-      const geometry = connectionGeometry(gesture.connection);
+      const geometry = connectionGeometry(gesture.connection, new Map());
       gesture.connection.curve = {
         x: 2 * world.x - (geometry.start.x + geometry.end.x) / 2,
         y: 2 * world.y - (geometry.start.y + geometry.end.y) / 2,
@@ -1410,6 +1410,7 @@ function nearestCardSnap(world) {
   // Tight enough to keep a free endpoint in empty space next to a card.
   const threshold = 14;
   let best = null;
+  let bestArea = Number.POSITIVE_INFINITY;
   for (const card of state.board.cards) {
     if (card.type === "column" && card.collapsed) continue;
     if (card.parentId) {
@@ -1437,8 +1438,12 @@ function nearestCardSnap(world) {
       distance = Math.hypot(world.x - px, world.y - py);
       if (distance > threshold) continue;
     }
-    if (!best || distance < best.distance) {
+    // Several cards can contain the pointer (a note inside a column inside a section). Prefer the
+    // innermost one, i.e. the smallest area, instead of whichever was created first.
+    const area = card.w * card.h;
+    if (!best || distance < best.distance || (distance === best.distance && area < bestArea)) {
       best = { cardId: card.id, point: { x: px, y: py }, distance };
+      bestArea = area;
     }
   }
   return best;
@@ -2605,7 +2610,7 @@ function onFocusOut(event) {
 
 function onWindowKeyDown(event) {
   if (state.readOnly) return;
-  if (event.code === "Space" && !isTypingTarget(document.activeElement)) {
+  if (event.code === "Space" && !isTypingTarget(document.activeElement) && !document.activeElement?.closest?.("button, a, [role='button'], select")) {
     if (!spaceHeld) {
       spaceHeld = true;
       viewportEl?.classList.add("is-space");
