@@ -205,6 +205,16 @@ export function openDrawingEditor(cardId) {
       });
       optionsEl.append(swatch);
     }
+    const customColor = document.createElement("input");
+    customColor.type = "color";
+    customColor.className = "mn-draw-color-input";
+    customColor.title = "Custom color";
+    customColor.setAttribute("aria-label", "Custom color");
+    customColor.value = config.color || "#26262b";
+    customColor.addEventListener("input", () => {
+      config.color = customColor.value;
+    });
+    optionsEl.append(customColor);
     const sizes = document.createElement("div");
     sizes.className = "mn-draw-sizes";
     entry.sizes.forEach((size, index) => {

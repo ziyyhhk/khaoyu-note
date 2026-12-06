@@ -55,6 +55,8 @@ export function initContextToolbar() {
     if (!event.target.closest("input, textarea")) event.preventDefault();
   });
   bar.addEventListener("click", onClick);
+  bar.addEventListener("input", onColorInput);
+  bar.addEventListener("change", onColorInput);
   subscribe(renderBar);
   document.addEventListener("focusin", (event) => {
     if (event.target.closest?.(".mn-note-text, .mn-heading-text, .mn-plain-text")) renderBar();
@@ -126,7 +128,9 @@ function renderBar() {
               }" title="${entry.name}" aria-label="${entry.name}" style="--swatch:${
                 entry.value || "currentColor"
               }"></button>`
-          ).join("")}</span>`
+          ).join("")}<input type="color" class="mn-context-color-input" data-draw-color-custom value="${
+            state.drawColor || "#26262b"
+          }" title="Custom color" aria-label="Custom color"></span>`
         : ""
     }`;
     return;
@@ -172,7 +176,9 @@ function renderBar() {
       }${entry.value ? "" : " is-default"}" data-text-color="${entry.value}" title="${
         entry.name
       }" aria-label="${entry.name}" style="--swatch:${entry.value || "currentColor"}"></button>`
-  ).join("")}</span>`;
+  ).join("")}<input type="color" class="mn-context-color-input" data-text-color-custom value="${
+    card?.textColor || "#d64545"
+  }" title="Custom color" aria-label="Custom color"></span>`;
 }
 
 function safeStyleValue(value) {
@@ -341,6 +347,47 @@ function openFontDialog() {
   });
 }
 
+function applyTextColor(value) {
+  const target = editableTarget();
+  const card = cardForTarget(target);
+  if (!target || !card) return;
+  const selection = window.getSelection();
+  const selected =
+    selection &&
+    selection.rangeCount &&
+    !selection.isCollapsed &&
+    target.contains(selection.anchorNode) &&
+    target.contains(selection.focusNode);
+  if (selected) {
+    // Only the highlighted words change color: the color becomes an inline span that the
+    // sanitizer keeps as a plain color declaration.
+    target.focus();
+    document.execCommand("styleWithCSS", false, true);
+    document.execCommand("foreColor", false, value || getComputedStyle(target).color);
+    card.text = target.innerText || "";
+    card.html = sanitizeHtml(target.innerHTML);
+    markDirty("save");
+    syncCardHeight(card);
+  } else {
+    applyTextStyle(target, card, { textColor: value });
+  }
+  renderBar();
+}
+
+// Custom colors come from native color inputs, one for text and one for the Draw tool.
+function onColorInput(event) {
+  const textInput = event.target.closest?.("[data-text-color-custom]");
+  if (textInput) {
+    applyTextColor(textInput.value);
+    return;
+  }
+  const drawInput = event.target.closest?.("[data-draw-color-custom]");
+  if (drawInput) {
+    state.drawColor = drawInput.value;
+    notify("tool");
+  }
+}
+
 function onClick(event) {
   const sectionColor = event.target.closest("[data-section-color]");
   if (sectionColor) {
@@ -388,32 +435,7 @@ function onClick(event) {
   }
   const colorButton = event.target.closest("[data-text-color]");
   if (colorButton) {
-    const target = editableTarget();
-    const card = cardForTarget(target);
-    const value = colorButton.dataset.textColor;
-    if (target && card) {
-      const selection = window.getSelection();
-      const selected =
-        selection &&
-        selection.rangeCount &&
-        !selection.isCollapsed &&
-        target.contains(selection.anchorNode) &&
-        target.contains(selection.focusNode);
-      if (selected) {
-        // Only the highlighted words change color: the color becomes an inline span that the
-        // sanitizer keeps as a plain color declaration.
-        target.focus();
-        document.execCommand("styleWithCSS", false, true);
-        document.execCommand("foreColor", false, value || getComputedStyle(target).color);
-        card.text = target.innerText || "";
-        card.html = sanitizeHtml(target.innerHTML);
-        markDirty("save");
-        syncCardHeight(card);
-      } else {
-        applyTextStyle(target, card, { textColor: value });
-      }
-      renderBar();
-    }
+    applyTextColor(colorButton.dataset.textColor);
     return;
   }
   const sizeButton = event.target.closest("[data-font-size]");

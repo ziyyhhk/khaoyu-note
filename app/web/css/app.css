@@ -3689,6 +3689,27 @@ html[data-reduce-motion="true"] .mn-cards * {
   color: var(--ky-text);
 }
 
+.mn-draw-color-input {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin-left: 4px;
+  border: 1px solid var(--ky-stroke);
+  border-radius: 50%;
+  background: conic-gradient(#d64545, #e08a00, #e6c34a, #2f8f46, #2b6cb0, #7b4fb0, #d64545);
+  cursor: pointer;
+}
+
+.mn-draw-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.mn-draw-color-input::-webkit-color-swatch {
+  border: none;
+  border-radius: 50%;
+  opacity: 0;
+}
+
 .mn-draw-size:hover {
   background: var(--ky-control);
 }
@@ -5396,6 +5417,27 @@ html[data-reduce-motion="true"] .mn-cards * {
 .mn-context-swatch.is-active {
   outline: 2px solid var(--ky-accent);
   outline-offset: 1px;
+}
+
+.mn-context-color-input {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin-left: 3px;
+  border: 1px solid color-mix(in srgb, var(--ky-text) 18%, transparent);
+  border-radius: 50%;
+  background: conic-gradient(#d64545, #e08a00, #e6c34a, #2f8f46, #2b6cb0, #7b4fb0, #d64545);
+  cursor: pointer;
+}
+
+.mn-context-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.mn-context-color-input::-webkit-color-swatch {
+  border: none;
+  border-radius: 50%;
+  opacity: 0;
 }
 
 /* Font picker dialog opened from the contextual toolbar. */
