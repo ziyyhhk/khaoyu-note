@@ -11,6 +11,26 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-06
+
+Text gets its own tools: a boxless Text card, font family and font size controls while editing, and
+a font picker with 100 families that are downloaded on demand or imported from your own font files.
+
+### Added
+
+- **Text tool** with a T icon: a plain text card without the note box, border or shadow.
+- **Font family and font size controls** in the contextual toolbar while editing note, heading or
+  text cards. The chosen font and size are stored per card and survive reloads.
+- **Font picker** with 100 families: bundled fonts are ready to use, the rest download on first use
+  and stay cached locally, and **Import font** adds your own .ttf/.otf/.woff/.woff2 files.
+- `tools/test-text-font.mjs` covers the Text card, the size controls, the font picker and persistence.
+
+### Changed
+
+- The text toolbar skips rebuilding itself when nothing it shows changed, instead of on every caret
+  move while typing.
+- `khaoyu-note-mcp` accepts the new `text` card type.
+
 ## [0.38.0] - 2026-12-02
 
 Board cards become richer and lighter: an imported banner and a large icon replace the old small
