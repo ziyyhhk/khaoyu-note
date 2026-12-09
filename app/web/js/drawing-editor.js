@@ -1,6 +1,7 @@
 // Full page drawing editor for sketch cards.
 
 import { icon } from "./icons.js";
+import { toggleColorPicker } from "./color-picker.js";
 import { getCard } from "./model.js";
 import { markDirty, state } from "./store.js";
 
@@ -205,14 +206,25 @@ export function openDrawingEditor(cardId) {
       });
       optionsEl.append(swatch);
     }
-    const customColor = document.createElement("input");
-    customColor.type = "color";
-    customColor.className = "mn-draw-color-input";
-    customColor.title = "Custom color";
+    const customColor = document.createElement("button");
+    customColor.type = "button";
+    customColor.className =
+      "mn-draw-color-input" +
+      (config.color && !PALETTE.includes(config.color) ? " is-active" : "");
+    customColor.dataset.colorCustom = "sketch";
+    customColor.title = "Custom color (RGB)";
     customColor.setAttribute("aria-label", "Custom color");
-    customColor.value = config.color || "#26262b";
-    customColor.addEventListener("input", () => {
-      config.color = customColor.value;
+    customColor.addEventListener("click", () => {
+      toggleColorPicker({
+        kindKey: "sketch",
+        anchor: customColor,
+        initial: config.color || "#26262b",
+        presets: PALETTE,
+        onChange: (hex) => {
+          config.color = hex;
+        },
+        onClose: () => buildOptions(),
+      });
     });
     optionsEl.append(customColor);
     const sizes = document.createElement("div");

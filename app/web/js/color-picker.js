@@ -1,5 +1,6 @@
-// Compact HSV colour picker used by the Color card. No title text: saturation/value square,
-// vertical hue slider, hex field, eyedropper, OK and Cancel.
+// Compact HSV colour picker used by the Color card and by the text, Draw and sketch colour
+// controls. No title text: saturation/value square, vertical hue slider, hex field, RGB sliders,
+// optional preset swatches, eyedropper, and backdrop/Escape to close.
 
 import { icon } from "./icons.js";
 import { captureWindow, hasTauri, hasWeb } from "./bridge.js";
@@ -70,10 +71,51 @@ function hsvToRgb(h, s, v) {
   return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 };
 }
 
-export function openColorPicker({ color, anchor, onChange }) {
+export function parseColorToHex(value, fallback = "#26262B") {
+  const text = String(value || "").trim();
+  const rgb = text.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgb) return rgbToHex(Number(rgb[1]), Number(rgb[2]), Number(rgb[3]));
+  return normalizeHex(text) || normalizeHex(fallback) || "#26262B";
+}
+
+let activePicker = null;
+
+export function closeColorPicker() {
+  activePicker?.close();
+}
+
+// Toolbar triggers toggle: opening an already-open picker for the same kind closes it.
+export function toggleColorPicker({ kindKey, anchor, initial, presets, onChange, onClose }) {
+  if (activePicker && activePicker.kindKey === kindKey) {
+    closeColorPicker();
+    return false;
+  }
+  openColorPicker({ color: initial, anchor, onChange, onClose, presets, kindKey });
+  return true;
+}
+
+export function openColorPicker({ color, anchor, onChange, onClose, presets, kindKey }) {
+  if (activePicker) activePicker.close();
   const original = normalizeHex(color) || "#B262C0";
   const hsv = rgbToHsv(hexToRgb(original));
   let current = original;
+  let closed = false;
+
+  const rgbRows = ["r", "g", "b"]
+    .map(
+      (channel) =>
+        `<label class="mn-color-rgb-row"><span>${channel.toUpperCase()}</span><input type="range" class="mn-color-range" data-role="rgb-${channel}" min="0" max="255" step="1" aria-label="${channel.toUpperCase()}"><output data-role="rgb-${channel}-out"></output></label>`
+    )
+    .join("");
+  const presetHexes = [...new Set((presets || []).map((entry) => normalizeHex(entry)).filter(Boolean))];
+  const presetsHtml = presetHexes.length
+    ? `<div class="mn-color-presets">${presetHexes
+        .map(
+          (hex) =>
+            `<button type="button" class="mn-color-swatch" data-preset="${hex}" title="${hex}" aria-label="${hex}" style="--swatch:${hex}"></button>`
+        )
+        .join("")}</div>`
+    : "";
 
   const backdrop = document.createElement("div");
   backdrop.className = "mn-color-backdrop";
@@ -93,7 +135,9 @@ export function openColorPicker({ color, anchor, onChange }) {
     <div class="mn-color-bottom">
       <input class="mn-color-hex" data-role="hex" maxlength="7" spellcheck="false" />
       <button type="button" class="mn-color-eyedrop" data-role="eyedrop" title="Pick a color from the screen" aria-label="Pick a color from the screen">${icon("eyedropper", 15)}</button>
-    </div>`;
+    </div>
+    <div class="mn-color-rgb">${rgbRows}</div>
+    ${presetsHtml}`;
   document.body.append(backdrop, pop);
 
   const sv = pop.querySelector('[data-role="sv"]');
@@ -102,6 +146,16 @@ export function openColorPicker({ color, anchor, onChange }) {
   const hueMarker = pop.querySelector('[data-role="hue-marker"]');
   const hexInput = pop.querySelector('[data-role="hex"]');
   const eyedrop = pop.querySelector('[data-role="eyedrop"]');
+  const rgbInputs = {
+    r: pop.querySelector('[data-role="rgb-r"]'),
+    g: pop.querySelector('[data-role="rgb-g"]'),
+    b: pop.querySelector('[data-role="rgb-b"]'),
+  };
+  const rgbOutputs = {
+    r: pop.querySelector('[data-role="rgb-r-out"]'),
+    g: pop.querySelector('[data-role="rgb-g-out"]'),
+    b: pop.querySelector('[data-role="rgb-b-out"]'),
+  };
   const isLinuxDesktop = hasTauri && !hasWeb && /Linux/i.test(navigator.userAgent);
   const screenPickingUnavailable = !("EyeDropper" in window) && (isLinuxDesktop || !hasTauri);
   if (screenPickingUnavailable) {
@@ -112,7 +166,7 @@ export function openColorPicker({ color, anchor, onChange }) {
     return rgbToHex(...Object.values(hsvToRgb(hsv.h, hsv.s, hsv.v)));
   }
 
-  function paint() {
+  function paint(fireChange = true) {
     current = hexValue();
     const base = rgbToHex(...Object.values(hsvToRgb(hsv.h, 1, 1)));
     sv.style.setProperty("--picker-hue", base);
@@ -120,7 +174,20 @@ export function openColorPicker({ color, anchor, onChange }) {
     svMarker.style.top = `${(1 - hsv.v) * 100}%`;
     hueMarker.style.top = `${(hsv.h / 360) * 100}%`;
     hexInput.value = current;
-    onChange?.(current);
+    const rgbNow = hsvToRgb(hsv.h, hsv.s, hsv.v);
+    for (const channel of ["r", "g", "b"]) {
+      const input = rgbInputs[channel];
+      if (!input) continue;
+      input.value = String(Math.round(rgbNow[channel]));
+      rgbOutputs[channel].textContent = String(Math.round(rgbNow[channel]));
+      const low = { ...rgbNow, [channel]: 0 };
+      const high = { ...rgbNow, [channel]: 255 };
+      input.style.background = `linear-gradient(90deg, ${rgbToHex(low.r, low.g, low.b)}, ${rgbToHex(high.r, high.g, high.b)})`;
+    }
+    pop.querySelectorAll("[data-preset]").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.preset === current);
+    });
+    if (fireChange) onChange?.(current);
   }
 
   function setFromHex(value) {
@@ -152,9 +219,13 @@ export function openColorPicker({ color, anchor, onChange }) {
   }
 
   function close() {
+    if (closed) return;
+    closed = true;
+    if (activePicker?.close === close) activePicker = null;
     backdrop.remove();
     pop.remove();
     window.removeEventListener("keydown", onKeyDown);
+    onClose?.();
   }
 
   function onKeyDown(event) {
@@ -206,6 +277,17 @@ export function openColorPicker({ color, anchor, onChange }) {
   hexInput.addEventListener("blur", () => {
     if (!setFromHex(hexInput.value)) hexInput.value = current;
   });
+  for (const channel of ["r", "g", "b"]) {
+    rgbInputs[channel]?.addEventListener("input", () => {
+      const rgb = hsvToRgb(hsv.h, hsv.s, hsv.v);
+      rgb[channel] = Number(rgbInputs[channel].value);
+      Object.assign(hsv, rgbToHsv(rgb));
+      paint();
+    });
+  }
+  pop.querySelectorAll("[data-preset]").forEach((button) => {
+    button.addEventListener("click", () => setFromHex(button.dataset.preset));
+  });
   eyedrop.addEventListener("click", async () => {
     try {
       if ("EyeDropper" in window) {
@@ -240,7 +322,8 @@ export function openColorPicker({ color, anchor, onChange }) {
   });
   backdrop.addEventListener("pointerdown", close);
   window.addEventListener("keydown", onKeyDown);
+  activePicker = { kindKey, close };
 
-  paint();
   position();
+  paint(false);
 }

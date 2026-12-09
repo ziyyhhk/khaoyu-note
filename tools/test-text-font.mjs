@@ -116,6 +116,37 @@ check(
   JSON.stringify(familyState)
 );
 
+// ---------------------------------------------------------------- custom RGB color
+await bar.locator('[data-color-custom="text"]').click();
+await page.waitForTimeout(500);
+const colorPop = page.locator(".mn-color-pop");
+check("the custom color popover stays open", (await colorPop.count()) === 1);
+check(
+  "the popover offers hue and RGB sliders",
+  (await colorPop.locator('[data-role="hue"]').count()) === 1 &&
+    (await colorPop.locator('[data-role="rgb-r"]').count()) === 1 &&
+    (await colorPop.locator('[data-role="rgb-g"]').count()) === 1 &&
+    (await colorPop.locator('[data-role="rgb-b"]').count()) === 1
+);
+await colorPop.locator('[data-role="hex"]').fill("7b4fb0");
+await page.waitForTimeout(400);
+check("the popover stays open while picking", (await colorPop.count()) === 1);
+const customColorState = await page.evaluate(async (id) => {
+  const store = await import("/js/store.js");
+  const entry = store.state.board.cards.find((cardEntry) => cardEntry.id === id);
+  const el = document.querySelector(`.mn-card[data-id="${id}"] .mn-plain-text`);
+  return { textColor: entry?.textColor, computed: getComputedStyle(el).color };
+}, cardId);
+check(
+  "a custom RGB color is stored and applied",
+  customColorState.textColor?.toUpperCase() === "#7B4FB0" &&
+    customColorState.computed === "rgb(123, 79, 176)",
+  JSON.stringify(customColorState)
+);
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
+check("Escape closes the custom color popover", (await page.locator(".mn-color-pop").count()) === 0);
+
 // ---------------------------------------------------------------- persistence
 await page.reload({ waitUntil: "load" });
 await page.waitForTimeout(1600);
@@ -132,6 +163,29 @@ check(
     persisted.text.includes("Plain words"),
   JSON.stringify(persisted)
 );
+
+// ---------------------------------------------------------------- draw custom color
+// After reload nothing is selected, so arm the Draw tool to bring its toolbar (and picker) up.
+await page.locator('.mn-tool[data-tool="draw"]').click();
+await page.waitForTimeout(400);
+const drawBar = page.locator(".mn-context-bar");
+await drawBar.locator('[data-color-custom="draw"]').click();
+await page.waitForTimeout(500);
+const drawPop = page.locator(".mn-color-pop");
+check("the draw custom color popover stays open", (await drawPop.count()) === 1);
+await drawPop.locator('[data-role="hex"]').fill("2b6cb0");
+await page.waitForTimeout(400);
+const drawColor = await page.evaluate(async () => {
+  const store = await import("/js/store.js");
+  return store.state.drawColor;
+});
+check(
+  "the draw custom color is kept",
+  drawColor?.toUpperCase() === "#2B6CB0" && (await drawPop.count()) === 1,
+  String(drawColor)
+);
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
 
 check("no runtime errors", errors.length === 0, errors.join(" | ").slice(0, 200));
 

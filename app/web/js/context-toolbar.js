@@ -1,6 +1,7 @@
 // Contextual bottom toolbar: formatting for text cards, pen/eraser/move for the Draw tool.
 
 import { icon } from "./icons.js";
+import { toggleColorPicker, parseColorToHex } from "./color-picker.js";
 import { getCard, SECTION_COLORS } from "./model.js";
 import { checkpoint, markDirty, notify, state, subscribe } from "./store.js";
 import { syncCardHeight, sanitizeHtml } from "./render.js";
@@ -55,8 +56,6 @@ export function initContextToolbar() {
     if (!event.target.closest("input, textarea")) event.preventDefault();
   });
   bar.addEventListener("click", onClick);
-  bar.addEventListener("input", onColorInput);
-  bar.addEventListener("change", onColorInput);
   subscribe(renderBar);
   document.addEventListener("focusin", (event) => {
     if (event.target.closest?.(".mn-note-text, .mn-heading-text, .mn-plain-text")) renderBar();
@@ -128,9 +127,9 @@ function renderBar() {
               }" title="${entry.name}" aria-label="${entry.name}" style="--swatch:${
                 entry.value || "currentColor"
               }"></button>`
-          ).join("")}<input type="color" class="mn-context-color-input" data-draw-color-custom value="${
-            state.drawColor || "#26262b"
-          }" title="Custom color" aria-label="Custom color"></span>`
+          ).join("")}<button type="button" class="mn-context-color-custom${
+            state.drawColor && !TEXT_COLORS.some((entry) => entry.value === state.drawColor) ? " is-active" : ""
+          }" data-color-custom="draw" title="Custom color (RGB)" aria-label="Custom color"></button></span>`
         : ""
     }`;
     return;
@@ -176,9 +175,9 @@ function renderBar() {
       }${entry.value ? "" : " is-default"}" data-text-color="${entry.value}" title="${
         entry.name
       }" aria-label="${entry.name}" style="--swatch:${entry.value || "currentColor"}"></button>`
-  ).join("")}<input type="color" class="mn-context-color-input" data-text-color-custom value="${
-    card?.textColor || "#d64545"
-  }" title="Custom color" aria-label="Custom color"></span>`;
+  ).join("")}<button type="button" class="mn-context-color-custom${
+    card?.textColor && !TEXT_COLORS.some((entry) => entry.value === card.textColor) ? " is-active" : ""
+  }" data-color-custom="text" title="Custom color (RGB)" aria-label="Custom color"></button></span>`;
 }
 
 function safeStyleValue(value) {
@@ -196,9 +195,9 @@ function cardForTarget(target) {
   return cardEl ? getCard(state.board, cardEl.dataset.id) : null;
 }
 
-function applyTextStyle(target, card, changes) {
+function applyTextStyle(target, card, changes, options = {}) {
   if (!target || !card) return;
-  checkpoint();
+  if (!options.skipCheckpoint) checkpoint();
   Object.assign(card, changes);
   // The edit session may have rebuilt the card while the font dialog was open, so resolve the
   // current element by id instead of trusting the stale reference.
@@ -347,7 +346,7 @@ function openFontDialog() {
   });
 }
 
-function applyTextColor(value) {
+function applyTextColor(value, options = {}) {
   const target = editableTarget();
   const card = cardForTarget(target);
   if (!target || !card) return;
@@ -361,6 +360,7 @@ function applyTextColor(value) {
   if (selected) {
     // Only the highlighted words change color: the color becomes an inline span that the
     // sanitizer keeps as a plain color declaration.
+    if (options.checkpoint) checkpoint();
     target.focus();
     document.execCommand("styleWithCSS", false, true);
     document.execCommand("foreColor", false, value || getComputedStyle(target).color);
@@ -369,23 +369,55 @@ function applyTextColor(value) {
     markDirty("save");
     syncCardHeight(card);
   } else {
-    applyTextStyle(target, card, { textColor: value });
+    applyTextStyle(target, card, { textColor: value }, { skipCheckpoint: !options.checkpoint });
   }
-  renderBar();
+  if (options.rerender !== false) renderBar();
 }
 
-// Custom colors come from native color inputs, one for text and one for the Draw tool.
-function onColorInput(event) {
-  const textInput = event.target.closest?.("[data-text-color-custom]");
-  if (textInput) {
-    applyTextColor(textInput.value);
+function currentTextColor(target, card) {
+  const selection = window.getSelection();
+  if (selection && selection.rangeCount && target?.contains(selection.anchorNode)) {
+    const node = selection.anchorNode;
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (el) return parseColorToHex(getComputedStyle(el).color);
+  }
+  return parseColorToHex(card?.textColor || (target ? getComputedStyle(target).color : ""));
+}
+
+// The popover lives on <body>, so toolbar rebuilds while dragging cannot close it mid-pick.
+function openCustomColor(kind, anchor) {
+  if (kind === "draw") {
+    toggleColorPicker({
+      kindKey: "draw",
+      anchor,
+      initial: state.drawColor || "#26262b",
+      presets: TEXT_COLORS.map((entry) => entry.value),
+      onChange: (hex) => {
+        state.drawColor = hex;
+      },
+      onClose: () => {
+        notify("tool");
+        renderBar();
+      },
+    });
     return;
   }
-  const drawInput = event.target.closest?.("[data-draw-color-custom]");
-  if (drawInput) {
-    state.drawColor = drawInput.value;
-    notify("tool");
-  }
+  const target = editableTarget();
+  const card = cardForTarget(target);
+  if (!target || !card) return;
+  let checkpointed = false;
+  toggleColorPicker({
+    kindKey: "text",
+    anchor,
+    initial: currentTextColor(target, card),
+    presets: TEXT_COLORS.map((entry) => entry.value),
+    onChange: (hex) => {
+      const first = !checkpointed;
+      checkpointed = true;
+      applyTextColor(hex, { rerender: false, checkpoint: first });
+    },
+    onClose: () => renderBar(),
+  });
 }
 
 function onClick(event) {
@@ -413,6 +445,11 @@ function onClick(event) {
     }
     return;
   }
+  const customColor = event.target.closest("[data-color-custom]");
+  if (customColor) {
+    openCustomColor(customColor.dataset.colorCustom, customColor);
+    return;
+  }
   const drawColor = event.target.closest("[data-draw-color]");
   if (drawColor) {
     state.drawColor = drawColor.dataset.drawColor;
@@ -435,7 +472,7 @@ function onClick(event) {
   }
   const colorButton = event.target.closest("[data-text-color]");
   if (colorButton) {
-    applyTextColor(colorButton.dataset.textColor);
+    applyTextColor(colorButton.dataset.textColor, { checkpoint: true });
     return;
   }
   const sizeButton = event.target.closest("[data-font-size]");

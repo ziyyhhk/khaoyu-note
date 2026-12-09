@@ -3690,24 +3690,36 @@ html[data-reduce-motion="true"] .mn-cards * {
 }
 
 .mn-draw-color-input {
-  width: 22px;
-  height: 22px;
+  position: relative;
+  width: 24px;
+  height: 24px;
   padding: 0;
   margin-left: 4px;
-  border: 1px solid var(--ky-stroke);
+  appearance: none;
+  border: 2px solid var(--ky-popup-bg);
   border-radius: 50%;
   background: conic-gradient(#d64545, #e08a00, #e6c34a, #2f8f46, #2b6cb0, #7b4fb0, #d64545);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ky-text) 22%, transparent), 0 1px 4px rgba(0, 0, 0, 0.22);
   cursor: pointer;
+  transition: transform 0.12s ease;
 }
 
-.mn-draw-color-input::-webkit-color-swatch-wrapper {
-  padding: 0;
-}
-
-.mn-draw-color-input::-webkit-color-swatch {
-  border: none;
+.mn-draw-color-input::after {
+  content: "";
+  position: absolute;
+  inset: 35%;
   border-radius: 50%;
-  opacity: 0;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+
+.mn-draw-color-input:hover {
+  transform: scale(1.12);
+}
+
+.mn-draw-color-input.is-active {
+  outline: 2px solid var(--ky-accent);
+  outline-offset: 1px;
 }
 
 .mn-draw-size:hover {
@@ -4394,13 +4406,13 @@ html[data-reduce-motion="true"] .mn-cards * {
 .mn-color-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 299;
+  z-index: 1799;
   background: transparent;
 }
 
 .mn-color-pop {
   position: fixed;
-  z-index: 300;
+  z-index: 1800;
   width: 252px;
   padding: 10px;
   border-radius: 12px;
@@ -4533,7 +4545,7 @@ html[data-reduce-motion="true"] .mn-cards * {
 .mn-screen-pick {
   position: fixed;
   inset: 0;
-  z-index: 500;
+  z-index: 1900;
   overflow: hidden;
   background: var(--ky-bg);
   cursor: crosshair;
@@ -5419,25 +5431,127 @@ html[data-reduce-motion="true"] .mn-cards * {
   outline-offset: 1px;
 }
 
-.mn-context-color-input {
-  width: 18px;
-  height: 18px;
+.mn-context-color-custom {
+  position: relative;
+  width: 20px;
+  height: 20px;
   padding: 0;
   margin-left: 3px;
-  border: 1px solid color-mix(in srgb, var(--ky-text) 18%, transparent);
+  appearance: none;
+  border: 2px solid var(--ky-popup-bg);
   border-radius: 50%;
   background: conic-gradient(#d64545, #e08a00, #e6c34a, #2f8f46, #2b6cb0, #7b4fb0, #d64545);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ky-text) 22%, transparent), 0 1px 4px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.mn-context-color-custom::after {
+  content: "";
+  position: absolute;
+  inset: 35%;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+
+.mn-context-color-custom:hover {
+  transform: scale(1.14);
+}
+
+.mn-context-color-custom.is-active {
+  outline: 2px solid var(--ky-accent);
+  outline-offset: 1px;
+}
+
+/* RGB sliders and presets inside the shared HSV picker (color card, text, Draw, sketch). */
+
+.mn-color-range {
+  appearance: none;
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  border-radius: 999px;
+  outline: none;
   cursor: pointer;
 }
 
-.mn-context-color-input::-webkit-color-swatch-wrapper {
-  padding: 0;
+.mn-color-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
 }
 
-.mn-context-color-input::-webkit-color-swatch {
-  border: none;
+.mn-color-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 2px solid #fff;
   border-radius: 50%;
-  opacity: 0;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+}
+
+.mn-color-range::-moz-range-track {
+  background: transparent;
+}
+
+.mn-color-rgb {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mn-color-rgb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ky-soft);
+}
+
+.mn-color-rgb-row input {
+  flex: 1 1 auto;
+}
+
+.mn-color-rgb-row output {
+  min-width: 26px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ky-text);
+}
+
+.mn-color-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mn-color-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--ky-text) 18%, transparent);
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+}
+
+.mn-color-swatch:hover {
+  transform: scale(1.12);
+}
+
+.mn-color-swatch.is-active {
+  outline: 2px solid var(--ky-accent);
+  outline-offset: 1px;
 }
 
 /* Font picker dialog opened from the contextual toolbar. */
