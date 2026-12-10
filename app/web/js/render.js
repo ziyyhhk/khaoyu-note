@@ -112,6 +112,21 @@ function escapeHtml(value) {
     .replace(/"/g, "&quot;");
 }
 
+// Per-card typography for text cards. The values live on the card JSON, so they survive reloads and
+// sync, and are applied to the wrapper instead of the sanitized inner HTML.
+function textStyleAttr(card) {
+  const styles = [];
+  if (card.fontFamily) {
+    const family = String(card.fontFamily).replace(/['"\\<>&]/g, "");
+    styles.push(`font-family: '${family}'`);
+  }
+  const size = Number(card.fontSize);
+  if (size >= 6 && size <= 200) styles.push(`font-size: ${Math.round(size)}px`);
+  const color = String(card.textColor || "");
+  if (/^#[0-9a-f]{3,8}$/i.test(color)) styles.push(`color: ${color}`);
+  return styles.length ? ` style="${styles.join("; ")}"` : "";
+}
+
 // Allowlist sanitizer for the rich text stored by the document editor.
 const ALLOWED_TAGS = new Set([
   "P", "DIV", "BR", "B", "STRONG", "I", "EM", "U", "S", "STRIKE",
@@ -137,6 +152,16 @@ export function sanitizeHtml(html) {
         if (child.tagName === "A" && attribute.name === "href") {
           const value = attribute.value || "";
           if (!/^https?:\/\//i.test(value)) child.removeAttribute("href");
+        } else if (child.tagName === "SPAN" && attribute.name === "style") {
+          // Rich text colors are the only inline style kept, and only as a plain color value.
+          const color = (attribute.value.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i) || [])[1]?.trim() || "";
+          const safe =
+            /^#[0-9a-f]{3,8}$/i.test(color) ||
+            /^rgba?\(\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*(?:[,/]\s*[\d.]+%?\s*)?\)$/i.test(
+              color
+            );
+          if (safe) child.setAttribute("style", `color: ${color}`);
+          else child.removeAttribute("style");
         } else {
           child.removeAttribute(attribute.name);
         }
@@ -163,13 +188,23 @@ function fieldInput(field, value, placeholder, cls = "") {
 function contentFor(card) {
   switch (card.type) {
     case "note":
-      return `<div class="mn-note-text" data-field="text" data-placeholder="Note" contenteditable="false">${
+      return `<div class="mn-note-text" data-field="text" data-placeholder="Note" contenteditable="false"${textStyleAttr(
+        card
+      )}>${
         card.html ? sanitizeHtml(card.html) : escapeHtml(card.text).replace(/\n/g, "<br>")
       }</div>`;
 
     case "heading":
-      return `<div class="mn-heading-text" data-field="text" data-placeholder="Heading" contenteditable="false">${
-        card.html ? sanitizeHtml(card.html) : escapeHtml(card.text)
+      return `<div class="mn-heading-text" data-field="text" data-placeholder="Heading" contenteditable="false"${textStyleAttr(
+        card
+      )}>${card.html ? sanitizeHtml(card.html) : escapeHtml(card.text)}</div>`;
+
+    case "text":
+      // Plain text without the note box: the same rich text, no card chrome.
+      return `<div class="mn-plain-text" data-field="text" data-placeholder="Text" contenteditable="false"${textStyleAttr(
+        card
+      )}>${
+        card.html ? sanitizeHtml(card.html) : escapeHtml(card.text).replace(/\n/g, "<br>")
       }</div>`;
 
     case "link": {
@@ -375,10 +410,18 @@ function contentFor(card) {
       </div>`;
     }
 
-    case "drawing":
-      return `<svg class="mn-drawing" viewBox="0 0 ${card.w} ${card.h}" preserveAspectRatio="none" aria-hidden="true"><path d="${drawingPath(
+    case "drawing": {
+      const opacity = Math.min(1, Math.max(0, Number(card.strokeOpacity) || 1));
+      const blend = String(card.blend || "source-over").replace(/[^a-z-]/g, "");
+      const strokeColor = /^#[0-9a-f]{3,8}$/i.test(String(card.strokeColor || ""))
+        ? card.strokeColor
+        : "currentColor";
+      return `<svg class="mn-drawing"${
+        blend !== "source-over" ? ` style="mix-blend-mode: ${blend}"` : ""
+      } viewBox="0 0 ${card.w} ${card.h}" preserveAspectRatio="none" aria-hidden="true"><path d="${drawingPath(
         card
-      )}" fill="none" stroke="currentColor" stroke-width="${Number(card.strokeWidth) || 3}" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
+      )}" fill="none" stroke="${strokeColor}" stroke-width="${Number(card.strokeWidth) || 3}" stroke-opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
+    }
 
     case "sketch":
       return `<div class="mn-sketch">
@@ -785,7 +828,7 @@ function measureHeights() {
     // offsetHeight/getBoundingClientRect reflect the CSS zoom, so normalise back to world pixels.
     const height = el.getBoundingClientRect().height / zoom;
     if (height > 0) {
-      const minimum = card.type === "audio" ? AUDIO_CARD_H : MIN_CARD_H;
+      const minimum = card.type === "audio" ? AUDIO_CARD_H : card.type === "text" ? 32 : MIN_CARD_H;
       card.h = Math.max(minimum, Math.round(height));
     }
   }
@@ -994,7 +1037,7 @@ export function syncCardHeight(card) {
   } else {
     const height = el.getBoundingClientRect().height / (state.view.zoom || 1);
     if (height > 0) {
-      const minimum = card.type === "audio" ? AUDIO_CARD_H : MIN_CARD_H;
+      const minimum = card.type === "audio" ? AUDIO_CARD_H : card.type === "text" ? 32 : MIN_CARD_H;
       card.h = Math.max(minimum, Math.round(height));
     }
   }
@@ -1170,20 +1213,61 @@ function cardCenter(card) {
   return { x: card.x + card.w / 2, y: card.y + card.h / 2 };
 }
 
-function edgePoint(card, toward) {
-  const center = cardCenter(card);
+// Only the boxless Text card anchors to its glyphs. Notes, headings and every other card keep the
+// normal card-edge anchor, which is what the rest of the board expects.
+const TEXT_ANCHOR_TYPES = new Set(["text"]);
+
+function textAnchorRect(card, cache) {
+  if (!TEXT_ANCHOR_TYPES.has(card.type)) return card;
+  if (cache.has(card.id)) return cache.get(card.id);
+  cache.set(card.id, card);
+  const el = cardElement(card.id);
+  const textEl = el?.querySelector('[data-field="text"]');
+  if (!el || !textEl) return card;
+  const cardRect = el.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(textEl);
+  const textRect = range.getBoundingClientRect();
+  const zoom = state.view.zoom || 1;
+  const width = textRect.width / zoom;
+  const height = textRect.height / zoom;
+  if (width < 4 || height < 4) return card;
+  const anchor = {
+    x: card.x + (textRect.left - cardRect.left) / zoom,
+    y: card.y + (textRect.top - cardRect.top) / zoom,
+    w: width,
+    h: height,
+  };
+  // Small breathing gap: the arrow should sit next to the text, not touch the glyphs.
+  const margin = 6 / zoom;
+  anchor.x -= margin;
+  anchor.y -= margin;
+  anchor.w += margin * 2;
+  anchor.h += margin * 2;
+  // A broken range must never push the endpoint outside the card.
+  anchor.x = Math.max(card.x, Math.min(anchor.x, card.x + card.w));
+  anchor.y = Math.max(card.y, Math.min(anchor.y, card.y + card.h));
+  anchor.w = Math.min(anchor.w, card.x + card.w - anchor.x);
+  anchor.h = Math.min(anchor.h, card.y + card.h - anchor.y);
+  cache.set(card.id, anchor);
+  return anchor;
+}
+
+function edgePoint(card, toward, cache) {
+  const anchor = cache ? textAnchorRect(card, cache) : card;
+  const center = cardCenter(anchor);
   let dx = toward.x - center.x;
   let dy = toward.y - center.y;
   if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) dx = 1;
-  const halfW = Math.max(0.001, card.w / 2);
-  const halfH = Math.max(0.001, card.h / 2);
+  const halfW = Math.max(0.001, anchor.w / 2);
+  const halfH = Math.max(0.001, anchor.h / 2);
   const scaleX = Math.abs(dx) > 0.001 ? halfW / Math.abs(dx) : Number.POSITIVE_INFINITY;
   const scaleY = Math.abs(dy) > 0.001 ? halfH / Math.abs(dy) : Number.POSITIVE_INFINITY;
   const scale = Math.min(scaleX, scaleY);
   return { x: center.x + dx * scale, y: center.y + dy * scale };
 }
 
-export function connectionGeometry(connection) {
+export function connectionGeometry(connection, cache) {
   const fromCard = connection.from ? getCard(state.board, connection.from) : null;
   const toCard = connection.to ? getCard(state.board, connection.to) : null;
   const fromFree = connection.fromPoint;
@@ -1193,14 +1277,14 @@ export function connectionGeometry(connection) {
   if (fromCard && toCard) {
     const startToward = connection.curve || cardCenter(toCard);
     const endToward = connection.curve || cardCenter(fromCard);
-    start = edgePoint(fromCard, startToward);
-    end = edgePoint(toCard, endToward);
+    start = edgePoint(fromCard, startToward, cache);
+    end = edgePoint(toCard, endToward, cache);
   } else if (fromCard && toFree) {
-    start = edgePoint(fromCard, connection.curve || toFree);
+    start = edgePoint(fromCard, connection.curve || toFree, cache);
     end = toFree;
   } else if (toCard && fromFree) {
     start = fromFree;
-    end = edgePoint(toCard, connection.curve || fromFree);
+    end = edgePoint(toCard, connection.curve || fromFree, cache);
   } else {
     start = fromFree || { x: 0, y: 0 };
     end = toFree || { x: 0, y: 0 };
@@ -1225,6 +1309,8 @@ export function renderConnections() {
   const hitPaths = [];
   const lines = [];
   const handles = [];
+  // One measurement per connected card per render; text bounds need a Range layout read.
+  const anchorCache = new Map();
   for (const connection of connections) {
     if (
       (connection.from && !visibleIds.has(connection.from)) ||
@@ -1232,7 +1318,7 @@ export function renderConnections() {
     ) {
       continue;
     }
-    const geometry = connectionGeometry(connection);
+    const geometry = connectionGeometry(connection, anchorCache);
     const { start, end, control } = geometry;
     const d = control
       ? `M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`
@@ -1306,6 +1392,7 @@ export function paintSketch(el, card) {
     const isHighlight = stroke.tool === "highlighter";
     ctx.strokeStyle = stroke.color || (isHighlight ? accent : ink);
     ctx.globalAlpha = typeof stroke.a === "number" ? stroke.a : isHighlight ? 0.35 : 1;
+    ctx.globalCompositeOperation = stroke.blend || "source-over";
     ctx.lineWidth = Math.max(1, (stroke.w || 0.01) * cssWidth);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -1319,6 +1406,7 @@ export function paintSketch(el, card) {
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
   const hint = el.querySelector('[data-role="sketch-hint"]');
   if (hint) hint.hidden = (card.strokes || []).length > 0;
 }

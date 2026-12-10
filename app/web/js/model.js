@@ -9,6 +9,7 @@ export const uid = (prefix = "c") =>
 export const CARD_SIZES = {
   note: [260, 70],
   heading: [300, 70],
+  text: [260, 70],
   link: [260, 70],
   todo: [260, 70],
   document: [260, 70],
@@ -34,6 +35,7 @@ export const AUDIO_CARD_H = 44;
 export const AUTO_HEIGHT_TYPES = new Set([
   "note",
   "heading",
+  "text",
   "link",
   "todo",
   "document",
@@ -73,6 +75,7 @@ export function cardHeightFor(card) {
 export const MIN_SIZES = {
   note: [140, 60],
   heading: [140, 44],
+  text: [120, 32],
   link: [160, 56],
   todo: [180, 90],
   document: [160, 72],
@@ -124,6 +127,8 @@ export function defaultContent(type) {
       return { text: "" };
     case "heading":
       return { text: "Heading" };
+    case "text":
+      return { text: "" };
     case "link":
       return { url: "", title: "", description: "" };
     case "todo":
@@ -389,6 +394,7 @@ export function migrateLegacyKanban(board) {
 export const TYPE_LABELS = {
   note: "Note",
   heading: "Heading",
+  text: "Text",
   link: "Link",
   todo: "To-do",
   document: "Document",

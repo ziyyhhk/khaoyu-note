@@ -35,6 +35,7 @@ export const DOCUMENTATION_SECTIONS = [
         <tr><td>Note</td><td>Markdown-style text, bold, italic, lists and links.</td></tr>
         <tr><td>Document</td><td>Rich text with headings, lists and code blocks, opened full page.</td></tr>
         <tr><td>Heading</td><td>Editorial serif heading card.</td></tr>
+        <tr><td>Text</td><td>Plain text with no card box, with font family and font size controls while editing.</td></tr>
         <tr><td>To-do</td><td>Checklist with reorder by dragging the burger handle.</td></tr>
         <tr><td>Comment</td><td>Threaded comments with per-message done state and delete.</td></tr>
         <tr><td>Table</td><td>Editable cells, resizable columns, Add row and Add column.</td></tr>

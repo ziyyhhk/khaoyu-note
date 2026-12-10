@@ -108,6 +108,7 @@ const TOOLS = [
   { key: "map", type: "map", label: "Map", shortcut: "P" },
   { key: "video", type: "video", label: "Video", shortcut: "V" },
   { key: "heading", type: "heading", label: "Heading", focus: '[data-field="text"]', shortcut: "H" },
+  { key: "text", type: "text", label: "Text", focus: '[data-field="text"]', shortcut: "F" },
   { key: "image", label: "Image", shortcut: "I" },
   { key: "upload", label: "Upload", shortcut: "W" },
   { key: "draw", label: "Draw", shortcut: "R" },
@@ -839,6 +840,7 @@ const TOOL_ICONS = {
   upload: "upload",
   draw: "draw",
   select: "select",
+  text: "text",
 };
 
 let performanceMode = false;
@@ -1006,6 +1008,14 @@ function buildCommands() {
         run: () => openBoard(board.id),
       })),
     { id: "file.settings", label: t("menu.settings"), group: "File", icon: "settings", run: () => openSettingsPage() },
+    {
+      id: "view.presentation",
+      label: "Presentation mode",
+      group: "View",
+      icon: "image",
+      keywords: "fullscreen present show hide chrome",
+      run: () => togglePresentation(),
+    },
     { id: "edit.undo", label: t("menu.undo"), group: "Edit", icon: "undo", shortcut: "Ctrl+Z", run: undo },
     { id: "edit.redo", label: t("menu.redo"), group: "Edit", icon: "redo", shortcut: "Ctrl+Shift+Z", run: redo },
     { id: "edit.select-all", label: t("menu.selectAll"), group: "Edit", icon: "check", shortcut: "Ctrl+A", run: () => selectAllCards() },
@@ -1267,6 +1277,42 @@ function zoomBy(factor) {
   state.view.zoom = zoom;
   state.view.x = px - worldX * zoom;
   state.view.y = py - worldY * zoom;
+  notify("view");
+  renderView();
+}
+
+// Presentation mode hides the chrome and fits the board, so a board can be shown full screen.
+export function togglePresentation(force) {
+  const next = typeof force === "boolean" ? force : !document.body.classList.contains("is-presenting");
+  document.body.classList.toggle("is-presenting", next);
+  if (next) {
+    fitBoardToViewport();
+    toast("Presentation mode: press Esc to exit.");
+  }
+}
+
+function fitBoardToViewport() {
+  const cards = (state.board?.cards || []).filter((card) => !card.parentId);
+  const viewport = document.getElementById("viewport");
+  if (!cards.length || !viewport) return;
+  const minX = Math.min(...cards.map((card) => card.x));
+  const minY = Math.min(...cards.map((card) => card.y));
+  const maxX = Math.max(...cards.map((card) => card.x + card.w));
+  const maxY = Math.max(...cards.map((card) => card.y + card.h));
+  const rect = viewport.getBoundingClientRect();
+  const margin = 48;
+  const width = Math.max(1, maxX - minX);
+  const height = Math.max(1, maxY - minY);
+  const zoom = Math.min(
+    2,
+    Math.max(
+      0.15,
+      Math.min((rect.width - margin * 2) / width, (rect.height - margin * 2) / height)
+    )
+  );
+  state.view.zoom = zoom;
+  state.view.x = rect.width / 2 - (minX + width / 2) * zoom;
+  state.view.y = rect.height / 2 - (minY + height / 2) * zoom;
   notify("view");
   renderView();
 }
@@ -1574,6 +1620,10 @@ function onShortcut(event) {
   const mod = event.ctrlKey || event.metaKey;
 
   if (event.key === "Escape") {
+    if (document.body.classList.contains("is-presenting")) {
+      togglePresentation(false);
+      return;
+    }
     closeTransient();
     if (typing) return;
     if (state.tool === "line" || state.tool === "pan") {
@@ -2338,6 +2388,7 @@ window.addEventListener("mn:open-menu", (event) => {
       ["todo", "New to-do", "T"],
       ["line", "New line", "A"],
       ["heading", "New heading", "H"],
+      ["text", "New text", "F"],
       ["board", "New board", "G"],
       ["column", "New column", "C"],
       ["comment", "New comment", "M"],

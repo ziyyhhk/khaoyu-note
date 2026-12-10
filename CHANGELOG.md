@@ -11,6 +11,50 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-06
+
+Text gets its own tools: a boxless Text card, font family and font size controls while editing, and
+a font picker with 100 families that are downloaded on demand or imported from your own font files.
+
+### Added
+
+- **Text tool** with a T icon: a plain text card without the note box, border or shadow.
+- **Font family and font size controls** in the contextual toolbar while editing note, heading or
+  text cards. The chosen font and size are stored per card and survive reloads.
+- **Font picker** with 100 families: bundled fonts are ready to use, the rest download on first use
+  and stay cached locally, and **Import font** adds your own .ttf/.otf/.woff/.woff2 files. Recently
+  used fonts appear at the top of the list.
+- **Presentation mode** from the command palette: hides the menu bar, top bar, tool rail and zoom controls and fits the whole board to the window. Escape returns to the editor.
+- **Text color** swatches in the text toolbar, plus a custom RGB picker (saturation/value square, hue strip, hex field, R/G/B sliders, presets and an eyedropper) shared by text, Draw and sketch colors. Highlighted words keep their own color.
+- **Richer sketching**: a Marker brush plus an opacity slider and blend modes (Normal, Multiply, Screen, Darken, Lighten) for every sketch brush, and Pencil and Highlighter brushes for the Draw tool with their own width, opacity and blend.
+- `tools/test-text-font.mjs` covers the Text card, the size controls, the font picker and persistence.
+
+### Changed
+
+- The text toolbar skips rebuilding itself when nothing it shows changed, instead of on every caret
+  move while typing.
+- **Connections hug the Text card** and leave a small gap around its glyphs, while notes, headings
+  and every other card keep the normal card-edge anchor.
+- `khaoyu-note-mcp` accepts the new `text` card type, and gains `list_cards` (filter by type or parent) and `create_cards` (batch creation in one save).
+- `try-build.yml` builds every `0.*` version branch instead of only `0.38.0`.
+
+### Fixes
+
+- The custom color window no longer closes the moment it opens: the picker is now an in-page popover that survives toolbar rebuilds while you drag.
+
+### Fixes
+
+- Downloaded fonts now use the Latin subset, so a downloaded font actually applies to English text.
+- Trashing or converting a container takes its whole nested subtree, so cards can no longer be left
+  pointing at a deleted parent.
+- Line endpoints snap to the innermost card under the pointer instead of the enclosing column or
+  section.
+- Larger text keeps a matching line height instead of clipping, and text cards no longer reserve the
+  70 px minimum height.
+- Space still activates a focused button or link instead of arming board panning.
+- Pasting can be repeated without copying again, releasing a column clears every child's parent,
+  and dragging a connection midpoint uses the same text anchor as the rendered curve.
+
 ## [0.38.0] - 2026-12-02
 
 Board cards become richer and lighter: an imported banner and a large icon replace the old small

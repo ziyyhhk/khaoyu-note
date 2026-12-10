@@ -6,7 +6,7 @@ name: Try builds (all platforms)
 on:
   workflow_dispatch:
   push:
-    branches: [0.38.0]
+    branches: ["0.*"]
 
 concurrency:
   group: try-build-${{ github.ref }}

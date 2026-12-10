@@ -1,6 +1,7 @@
 // Full page drawing editor for sketch cards.
 
 import { icon } from "./icons.js";
+import { toggleColorPicker } from "./color-picker.js";
 import { getCard } from "./model.js";
 import { markDirty, state } from "./store.js";
 
@@ -8,7 +9,16 @@ const TOOLS = [
   { key: "pen", label: "Pen", icon: "draw", width: 0.007, sizes: [0.004, 0.007, 0.012] },
   { key: "eraser", label: "Eraser", icon: "close", width: 0.02 },
   { key: "pencil", label: "Pencil", icon: "sketch", width: 0.004, sizes: [0.0025, 0.004, 0.008] },
+  { key: "marker", label: "Marker", icon: "color", width: 0.012, sizes: [0.008, 0.012, 0.02], alpha: 0.85 },
   { key: "highlighter", label: "Highlighter", icon: "color", width: 0.022, sizes: [0.014, 0.022, 0.034], alpha: 0.35 },
+];
+
+const BLEND_MODES = [
+  { value: "source-over", label: "Normal" },
+  { value: "multiply", label: "Multiply" },
+  { value: "screen", label: "Screen" },
+  { value: "darken", label: "Darken" },
+  { value: "lighten", label: "Lighten" },
 ];
 
 // null means "theme colour": ink for pen/pencil, accent for highlighter.
@@ -30,7 +40,14 @@ export function openDrawingEditor(cardId) {
   let eraser = null;
   const toolSettings = {};
   for (const entry of TOOLS) {
-    if (entry.sizes) toolSettings[entry.key] = { color: null, size: entry.width };
+    if (entry.sizes) {
+      toolSettings[entry.key] = {
+        color: null,
+        size: entry.width,
+        alpha: entry.alpha ?? 1,
+        blend: "source-over",
+      };
+    }
   }
 
   const overlay = document.createElement("div");
@@ -90,6 +107,7 @@ export function openDrawingEditor(cardId) {
       const highlight = stroke.tool === "highlighter";
       ctx.strokeStyle = stroke.color || (highlight ? accent : ink);
       ctx.globalAlpha = typeof stroke.a === "number" ? stroke.a : highlight ? 0.35 : 1;
+      ctx.globalCompositeOperation = stroke.blend || "source-over";
       ctx.lineWidth = strokeWidth(stroke, width);
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -103,6 +121,7 @@ export function openDrawingEditor(cardId) {
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
     if (eraser && eraser.length) {
       ctx.strokeStyle = "rgba(128,128,128,.45)";
       ctx.lineWidth = 12;
@@ -187,6 +206,27 @@ export function openDrawingEditor(cardId) {
       });
       optionsEl.append(swatch);
     }
+    const customColor = document.createElement("button");
+    customColor.type = "button";
+    customColor.className =
+      "mn-draw-color-input" +
+      (config.color && !PALETTE.includes(config.color) ? " is-active" : "");
+    customColor.dataset.colorCustom = "sketch";
+    customColor.title = "Custom color (RGB)";
+    customColor.setAttribute("aria-label", "Custom color");
+    customColor.addEventListener("click", () => {
+      toggleColorPicker({
+        kindKey: "sketch",
+        anchor: customColor,
+        initial: config.color || "#26262b",
+        presets: PALETTE,
+        onChange: (hex) => {
+          config.color = hex;
+        },
+        onClose: () => buildOptions(),
+      });
+    });
+    optionsEl.append(customColor);
     const sizes = document.createElement("div");
     sizes.className = "mn-draw-sizes";
     entry.sizes.forEach((size, index) => {
@@ -205,6 +245,30 @@ export function openDrawingEditor(cardId) {
       sizes.append(button);
     });
     optionsEl.append(sizes);
+
+    const alphaRow = document.createElement("label");
+    alphaRow.className = "mn-draw-opacity";
+    const alphaValue = Math.round((config.alpha ?? 1) * 100);
+    alphaRow.innerHTML = `<span>Opacity</span><input type="range" min="10" max="100" step="5" value="${alphaValue}" aria-label="Stroke opacity"><output>${alphaValue}%</output>`;
+    const alphaInput = alphaRow.querySelector("input");
+    const alphaOutput = alphaRow.querySelector("output");
+    alphaInput.addEventListener("input", () => {
+      config.alpha = Number(alphaInput.value) / 100;
+      alphaOutput.textContent = `${alphaInput.value}%`;
+    });
+    optionsEl.append(alphaRow);
+
+    const blend = document.createElement("select");
+    blend.className = "mn-draw-blend";
+    blend.setAttribute("aria-label", "Blend mode");
+    blend.innerHTML = BLEND_MODES.map(
+      (mode) => `<option value="${mode.value}">${mode.label}</option>`
+    ).join("");
+    blend.value = config.blend || "source-over";
+    blend.addEventListener("change", () => {
+      config.blend = blend.value;
+    });
+    optionsEl.append(blend);
   }
 
   canvas.addEventListener("pointerdown", (event) => {
@@ -222,7 +286,8 @@ export function openDrawingEditor(cardId) {
       tool,
       w: config.size,
       color: config.color,
-      a: entry.alpha ?? 1,
+      a: config.alpha ?? entry.alpha ?? 1,
+      blend: config.blend || "source-over",
       points: [point],
     };
     paint();

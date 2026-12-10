@@ -308,6 +308,18 @@ body.ky-scope {
   cursor: grabbing;
 }
 
+/* Presentation mode: only the board stays visible until Esc. */
+body.is-presenting .mn-menubar,
+body.is-presenting .mn-topbar,
+body.is-presenting .mn-toolrail,
+body.is-presenting .mn-zoom {
+  display: none;
+}
+
+body.is-presenting .mn-viewport {
+  cursor: default;
+}
+
 .mn-viewport.is-space,
 .mn-viewport.is-pan-tool {
   cursor: grab;
@@ -459,6 +471,7 @@ body.ky-scope {
 
 .mn-note-text,
 .mn-heading-text,
+.mn-plain-text,
 .mn-doc-text {
   flex: 1 1 auto;
   min-height: 0;
@@ -499,6 +512,44 @@ body.ky-scope {
 }
 
 .mn-heading-text[contenteditable="true"] {
+  cursor: text;
+}
+
+/* text: a plain text card with no box, border or shadow - just the words on the board. */
+.mn-card.mn-card-text {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+  min-height: 0;
+}
+
+.mn-card.mn-card-text.is-selected {
+  box-shadow: none;
+  outline: 1px dashed var(--ky-accent, #5b6bd6);
+  outline-offset: 4px;
+  border-radius: 2px;
+}
+
+/* Performance mode restates a hairline on every card; the text card stays chrome-free. */
+html[data-performance="true"] .mn-card.mn-card-text {
+  box-shadow: none;
+}
+
+.mn-plain-text {
+  padding: 2px 4px;
+  font-size: 15px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mn-plain-text:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ky-soft);
+}
+
+.mn-plain-text[contenteditable="true"] {
   cursor: text;
 }
 
@@ -3610,6 +3661,67 @@ html[data-reduce-motion="true"] .mn-cards * {
   background: var(--ky-text);
 }
 
+.mn-draw-opacity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--ky-muted);
+}
+
+.mn-draw-opacity input {
+  width: 84px;
+}
+
+.mn-draw-opacity output {
+  min-width: 30px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mn-draw-blend {
+  margin-left: 6px;
+  padding: 3px 6px;
+  font-size: 11px;
+  border-radius: 6px;
+  border: 1px solid var(--ky-stroke);
+  background: transparent;
+  color: var(--ky-text);
+}
+
+.mn-draw-color-input {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-left: 4px;
+  appearance: none;
+  border: 2px solid var(--ky-popup-bg);
+  border-radius: 50%;
+  background: conic-gradient(#d64545, #e08a00, #e6c34a, #2f8f46, #2b6cb0, #7b4fb0, #d64545);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ky-text) 22%, transparent), 0 1px 4px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.mn-draw-color-input::after {
+  content: "";
+  position: absolute;
+  inset: 35%;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+
+.mn-draw-color-input:hover {
+  transform: scale(1.12);
+}
+
+.mn-draw-color-input.is-active {
+  outline: 2px solid var(--ky-accent);
+  outline-offset: 1px;
+}
+
 .mn-draw-size:hover {
   background: var(--ky-control);
 }
@@ -4294,13 +4406,13 @@ html[data-reduce-motion="true"] .mn-cards * {
 .mn-color-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 299;
+  z-index: 1799;
   background: transparent;
 }
 
 .mn-color-pop {
   position: fixed;
-  z-index: 300;
+  z-index: 1800;
   width: 252px;
   padding: 10px;
   border-radius: 12px;
@@ -4433,7 +4545,7 @@ html[data-reduce-motion="true"] .mn-cards * {
 .mn-screen-pick {
   position: fixed;
   inset: 0;
-  z-index: 500;
+  z-index: 1900;
   overflow: hidden;
   background: var(--ky-bg);
   cursor: crosshair;
@@ -5276,6 +5388,306 @@ html[data-reduce-motion="true"] .mn-cards * {
   height: 18px;
   margin: 0 4px;
   background: var(--ky-stroke);
+}
+
+.mn-context-type {
+  gap: 2px;
+}
+
+.mn-context-font {
+  font-family: var(--mn-font-heading);
+  font-size: 15px;
+}
+
+.mn-context-size {
+  min-width: 22px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ky-soft);
+}
+
+.mn-context-colors {
+  gap: 3px;
+  margin-left: 2px;
+}
+
+.mn-context-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--ky-text) 18%, transparent);
+  background: var(--swatch);
+  cursor: pointer;
+}
+
+.mn-context-swatch.is-default {
+  background: linear-gradient(135deg, transparent 44%, var(--ky-text) 44%, var(--ky-text) 56%, transparent 56%);
+}
+
+.mn-context-swatch.is-active {
+  outline: 2px solid var(--ky-accent);
+  outline-offset: 1px;
+}
+
+.mn-context-color-custom {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin-left: 3px;
+  appearance: none;
+  border: 2px solid var(--ky-popup-bg);
+  border-radius: 50%;
+  background: conic-gradient(#d64545, #e08a00, #e6c34a, #2f8f46, #2b6cb0, #7b4fb0, #d64545);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ky-text) 22%, transparent), 0 1px 4px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.mn-context-color-custom::after {
+  content: "";
+  position: absolute;
+  inset: 35%;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+
+.mn-context-color-custom:hover {
+  transform: scale(1.14);
+}
+
+.mn-context-color-custom.is-active {
+  outline: 2px solid var(--ky-accent);
+  outline-offset: 1px;
+}
+
+/* RGB sliders and presets inside the shared HSV picker (color card, text, Draw, sketch). */
+
+.mn-color-range {
+  appearance: none;
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+}
+
+.mn-color-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+}
+
+.mn-color-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+}
+
+.mn-color-range::-moz-range-track {
+  background: transparent;
+}
+
+.mn-color-rgb {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mn-color-rgb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ky-soft);
+}
+
+.mn-color-rgb-row input {
+  flex: 1 1 auto;
+}
+
+.mn-color-rgb-row output {
+  min-width: 26px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ky-text);
+}
+
+.mn-color-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mn-color-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--ky-text) 18%, transparent);
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+}
+
+.mn-color-swatch:hover {
+  transform: scale(1.12);
+}
+
+.mn-color-swatch.is-active {
+  outline: 2px solid var(--ky-accent);
+  outline-offset: 1px;
+}
+
+/* Font picker dialog opened from the contextual toolbar. */
+.mn-font-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--ky-palette-black-11, #000) 28%, transparent);
+}
+
+.mn-font-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(70vh, 620px);
+  padding: 12px;
+  gap: 10px;
+  border-radius: var(--ky-radius-dialog, 14px);
+  background: var(--ky-popup-bg);
+  box-shadow: var(--ky-shadow-popup), var(--ky-hairline);
+}
+
+.mn-font-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.mn-font-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ky-stroke);
+  background: var(--ky-input-bg, transparent);
+  color: var(--ky-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.mn-font-import,
+.mn-font-close,
+.mn-font-action {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ky-stroke);
+  background: transparent;
+  color: var(--ky-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mn-font-close {
+  padding: 4px 9px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.mn-font-import:hover,
+.mn-font-close:hover,
+.mn-font-action:hover {
+  background: var(--ky-hover, rgba(0, 0, 0, 0.06));
+}
+
+.mn-font-list {
+  overflow-y: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mn-font-group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 8px 4px;
+  background: var(--ky-popup-bg);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ky-soft);
+}
+
+.mn-font-group + .mn-font-group {
+  position: static;
+}
+
+.mn-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+
+.mn-font-row:hover {
+  background: var(--ky-hover, rgba(0, 0, 0, 0.06));
+}
+
+.mn-font-row.is-current {
+  background: var(--ky-accent-soft, rgba(91, 107, 214, 0.12));
+}
+
+.mn-font-name {
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mn-font-row.is-locked .mn-font-name {
+  color: var(--ky-soft);
+  font-size: 13px;
+}
+
+.mn-font-action {
+  font-size: 11px;
+  padding: 3px 9px;
+}
+
+.mn-font-action[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mn-font-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ky-soft);
 }
 
 .mn-section-colors {

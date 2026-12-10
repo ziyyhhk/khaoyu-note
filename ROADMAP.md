@@ -25,6 +25,10 @@ image conversion runs in Rust, the Select tool pans the canvas while cards stay 
 draggable, and `try-build.yml` produces a Windows, Linux and macOS installer from a branch for
 hands-on testing.
 
+0.40.0 note (2026-12-06): text cards gain a font family and font size toolbar with a 100-family font
+picker (download on first use or import your own font files), and the new boxless Text tool writes
+plain text without a note card around it.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
@@ -43,6 +47,18 @@ server; the sections are kept for reference and are no longer accepted as a rele
 - [x] **Select tool for canvas panning.** A mouse-icon tool in the rail turns empty-canvas drags into
   four-direction panning while cards keep their normal selection and group drag, and moves stay
   undoable with Ctrl+Z. Covered by `tools/test-pan-tool.mjs`.
+- [x] **Text tool and per-card typography.** A boxless Text card and font family/size controls in the
+  text toolbar, with a font picker that downloads catalog fonts on demand or imports local font
+  files. Covered by `tools/test-text-font.mjs`.
+- [x] **Presentation mode.** The command palette hides the chrome and fits the board; Escape returns.
+- [ ] **Search and organization.** Cross-board search in the command palette, tags and a filter bar,
+  backlinks between cards, find and replace, board version history, and board trash/restore.
+- [ ] **Canvas extras.** Align and distribute, a minimap, collapsible frames, and drawing shapes.
+- [ ] **Writing extras.** The font picker in Settings and the document editor, text alignment/color
+  and clear formatting, Markdown import/export, table sorting/formulas/CSV paste, kanban WIP limits
+  and swimlanes.
+- [ ] **Workflow extras.** Due dates on to-do cards, saving a selection as a template, the Tauri
+  auto-updater, MCP batch operations, and custom keyboard shortcuts.
 - [~] **External URL schemes in link cards.** Implemented on `0.36.1`: link cards keep custom schemes
   such as `khaoyunote://` instead of prefixing `https://`, and hand them to the OS handler through
   `open_external` (xdg-open / open / ShellExecuteW). A scheme outside `http, https, mailto` asks for
