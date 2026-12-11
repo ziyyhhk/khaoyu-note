@@ -11,6 +11,13 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.42.1] - 2026-12-11
+
+### Fixes
+
+- Web-host presence now opens its event stream only after sign-in, instead of earning a 401 that
+  closed the stream (and filled the console with errors) before login.
+
 ## [0.42.0] - 2026-12-11
 
 Live editing no longer needs anything running on your own machine: deploy the bundled relay
