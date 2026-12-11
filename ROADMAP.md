@@ -29,6 +29,10 @@ hands-on testing.
 picker (download on first use or import your own font files), and the new boxless Text tool writes
 plain text without a note card around it.
 
+0.41.0 note (2026-12-11): Settings gains a local Account profile (name, avatar color/image), and
+boards can be shared live from the web host with labeled remote cursors for everyone viewing the
+same board; the Share button copies a board link.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is

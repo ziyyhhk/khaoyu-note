@@ -22,6 +22,7 @@ import { backfillLinkHeaders } from "./actions.js";
 import { initSetupGate } from "./setup.js";
 import { initLanguage } from "./i18n.js";
 import { initPerfOverlay } from "./perf-overlay.js";
+import { initPresence } from "./presence.js";
 
 const refs = {
   viewport: document.getElementById("viewport"),
@@ -88,6 +89,7 @@ async function boot() {
   initRender(refs);
   initInteractions(refs);
   initUI(uiRefs);
+  initPresence();
   initContextMenu();
 
   subscribe((kind) => {

@@ -100,6 +100,9 @@ jobs:
       - name: Text and font suite
         run: node tools/test-text-font.mjs http://127.0.0.1:1430/
 
+      - name: Presence suite
+        run: node tools/test-presence.mjs http://127.0.0.1:1430/
+
       - name: Column layout suite
         run: node tools/test-column-layout.mjs http://127.0.0.1:1430/
 

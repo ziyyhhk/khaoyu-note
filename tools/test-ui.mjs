@@ -557,8 +557,8 @@ check(
     (await page.locator("#command-search-btn").isVisible())
 );
 check(
-  "Local-first build hides Share and Sync but keeps Account in the header",
-  !(await page.locator("#share-btn").isVisible()) &&
+  "Local-first build hides Sync but keeps Share and Account in the header",
+  (await page.locator("#share-btn").isVisible()) &&
     !(await page.locator("#sync-state").isVisible()) &&
     (await page.locator("#account-btn").isVisible())
 );
@@ -1336,8 +1336,8 @@ await page.waitForTimeout(350);
 // ---------------------------------------------------------------- workspace switcher
 check("Single-file header keeps the workspace menu visible", await page.locator("#template-btn").isVisible());
 check(
-  "Sync and Share stay hidden in the local-only build",
-  !(await page.locator("#sync-state").isVisible()) && !(await page.locator("#share-btn").isVisible())
+  "Sync stays hidden in the local-only build while Share is offered",
+  !(await page.locator("#sync-state").isVisible()) && (await page.locator("#share-btn").isVisible())
 );
 const previousBoardId = await page.evaluate(async () => {
   const store = await import("./js/store.js");
@@ -2377,22 +2377,41 @@ check(
   (await page.locator(".mn-prefs-nav-item.is-active").innerText()).trim() === "General"
 );
 check(
-  "Settings no longer exposes the Server or Account pages",
+  "Settings exposes a local Account page but no Server page",
   (await page.locator(".mn-prefs-nav-item", { hasText: "Server" }).count()) === 0 &&
-    (await page.locator(".mn-prefs-nav-item", { hasText: "Account" }).count()) === 0
+    (await page.locator(".mn-prefs-nav-item", { hasText: "Account" }).count()) === 1
 );
 const navLabels = (await page.locator(".mn-prefs-nav-item").allInnerTexts()).map((label) => label.trim());
 check(
   "Settings navigation follows the local-first order",
-  navLabels.join(",") === "General,Backup,Appearance,Tools,Board templates,Performance,MCP,About",
+  navLabels.join(",") === "Account,General,Backup,Appearance,Tools,Board templates,Performance,MCP,About",
   navLabels.join(", ")
 );
 check("Settings navigation has one divider", (await page.locator(".mn-prefs-nav-sep").count()) === 1);
 check(
-  "Topbar no longer exposes share, sync or presence controls",
-  (await page.locator("#share-btn").count()) === 0 &&
+  "Topbar exposes share but no sync or presence-chip controls",
+  (await page.locator("#share-btn").count()) === 1 &&
     (await page.locator("#sync-state").count()) === 0 &&
     (await page.locator("#presence").count()) === 0
+);
+await page.locator(".mn-prefs-nav-item", { hasText: "Account" }).click();
+await page.waitForTimeout(300);
+check(
+  "Account page offers a display name and avatar colors",
+  (await page.locator('input[name="profileName"]').count()) === 1 &&
+    (await page.locator(".mn-profile button[data-color]").count()) >= 8
+);
+await page.locator('input[name="profileName"]').fill("Test Person");
+await page.waitForTimeout(300);
+const profileState = await page.evaluate(async () => {
+  const settings = await import("/js/settings.js");
+  return settings.getSettings().profile;
+});
+check(
+  "The display name is saved to the local profile",
+  profileState?.name === "Test Person" &&
+    (await page.locator(".mn-profile .mn-profile-avatar").first().innerText()).trim() === "TP",
+  JSON.stringify(profileState)
 );
 await page.locator(".mn-prefs-nav-item", { hasText: "Backup" }).click();
 await page.waitForTimeout(300);
@@ -2437,7 +2456,7 @@ check(
 );
 check(
   "Language switch updates settings labels",
-  (await page.locator(".mn-prefs-nav-item").first().innerText()).includes("Umum"),
+  (await page.locator(".mn-prefs-nav-item").allInnerTexts()).some((label) => label.includes("Umum")),
   (await page.locator(".mn-prefs-nav").innerText()).replace(/\n/g, ",")
 );
 await page.locator(".mn-prefs-select select").first().selectOption("en");
@@ -2468,7 +2487,7 @@ check(
   Math.abs(parseFloat(nestedRadius.shell) - (parseFloat(nestedRadius.dialog) - parseFloat(nestedRadius.padding))) < 0.6,
   `${nestedRadius.dialog} - ${nestedRadius.padding} = ${nestedRadius.shell}`
 );
-check("Settings has only the essential categories", (await page.locator(".mn-prefs-nav-item").count()) === 8, String(await page.locator(".mn-prefs-nav-item").count()));
+check("Settings has only the essential categories including Account", (await page.locator(".mn-prefs-nav-item").count()) === 9, String(await page.locator(".mn-prefs-nav-item").count()));
 check(
   "Language and Canvas are merged away",
   !navLabels.some((label) => ["Language", "Canvas", "Integrations", "History Log", "Scratch Disks", "Plug-ins", "Units & Rulers"].includes(label)),

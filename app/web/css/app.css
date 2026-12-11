@@ -5554,6 +5554,46 @@ html[data-reduce-motion="true"] .mn-cards * {
   outline-offset: 1px;
 }
 
+/* Remote presence cursors for shared boards (see presence.js). */
+.mn-presence-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 40;
+}
+
+.mn-remote-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  will-change: transform;
+}
+
+.mn-remote-cursor[hidden] {
+  display: none;
+}
+
+.mn-remote-cursor svg {
+  flex: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+}
+
+.mn-remote-cursor-name {
+  margin-top: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
 /* Font picker dialog opened from the contextual toolbar. */
 .mn-font-dialog {
   position: fixed;
