@@ -7,43 +7,52 @@ It is in-memory only. Restarting it forgets boards (clients re-share on their ne
 signs sessions out. For anything beyond friends-and-family use, put it behind your own auth
 (RELAY_TOKEN or Google sign-in below).
 
-## Run it anywhere
+## Recommended: Tailscale (free, no server bills)
 
-Start command (everywhere): `node cloud/relay.mjs`
+Run the relay on any PC in your Tailscale network — a spare laptop, a home PC, a friend's
+machine — and expose it only to your tailnet. Friends keep editing even while you are offline,
+as long as the relay PC stays on.
 
-### Hugging Face Spaces (free, no card)
+1. Install [Tailscale](https://tailscale.com/download) on the relay PC and on each friend's PC,
+   signed in to the same tailnet. Invite friends from the Tailscale admin console
+   (Users → Invite).
+2. On the relay PC, from this repo:
 
-1. Sign up at huggingface.co with GitHub.
-2. New Space → SDK: **Docker** → template: Blank.
-3. In the Space files, upload `cloud/relay.mjs` (name it `relay.mjs` at the Space root) and
-   `cloud/Dockerfile` (name it `Dockerfile` at the Space root).
-4. Wait for the build to finish. Your relay URL looks like
-   `https://your-name-your-space.hf.space`.
+   - Windows: `cloud\start-tailscale.ps1`
+   - macOS/Linux: `bash cloud/start-tailscale.sh`
 
-The free CPU Space sleeps after inactivity and wakes on the first visit. RAM is limited, which
-is plenty for presence and board snapshots for a few friends.
+   The script starts the relay (port 8787), runs `tailscale serve --bg 8787`, and prints your
+   `https://machine.tailnet.ts.net` address. Or run the two commands yourself:
 
-### Render (free instance needs a payment method on file)
+   ```bash
+   node cloud/relay.mjs
+   tailscale serve --bg 8787
+   ```
 
-1. Push this repo to GitHub (already done for your fork).
-2. render.com → New → Web Service → connect the repo.
-3. Runtime: Node. Build command: leave empty (or `true`). Start command: `node cloud/relay.mjs`.
-4. Deploy. Your relay URL looks like `https://khaoyu-relay.onrender.com`.
+3. In Khaoyu Note on the relay PC **and each friend's app**: **Settings → Account → Live sync
+   server URL** → paste the printed `https://…ts.net` address.
+4. Use the **Share** button as usual. Friends open the board link and edit live, cursors
+   included — from anywhere, even while you are offline.
 
-Railway and Fly.io work the same way (start command `node cloud/relay.mjs`).
+`npm run relay` is a shortcut for `node cloud/relay.mjs`.
+
+## Other hosts (same start command)
+
+- **Render**: New Web Service from this repo, start command `node cloud/relay.mjs`
+  (free instance needs a payment method on file; it also sleeps when idle).
+- **Railway / Fly.io / any Node host**: start command `node cloud/relay.mjs`.
 
 ### Configure the app
 
 In Khaoyu Note: **Settings → Account → Live sync server URL** → paste the relay URL.
-Then use the **Share** button as usual; friends open the board link in a browser and see the
-same live board, cursors included. A free Render service sleeps when idle; the first data after
-a sleep takes ~30s while it wakes.
+Then use the **Share** button as usual; friends open the board link and see the same live
+board, cursors included.
 
 ## Environment variables
 
 | Var | Purpose |
 | --- | --- |
-| `PORT` | Port to listen on (hosts set this for you) |
+| `PORT` | Port to listen on (hosts set this for you; default 8787) |
 | `RELAY_TOKEN` | Shared secret. When set, clients must send it (Account page has no field for this yet — use Google sign-in or leave unset and rely on the unguessable board links) |
 | `GOOGLE_CLIENT_ID` | Enables "Sign in with Google" in the app |
 
@@ -52,7 +61,7 @@ a sleep takes ~30s while it wakes.
 1. Google Cloud Console → create/select a project → APIs & Services → Credentials.
 2. Create an **OAuth client ID** (Web application).
 3. Authorized JavaScript origins: add your relay URL and `http://localhost:1430`.
-4. Set `GOOGLE_CLIENT_ID` in the relay's environment and redeploy.
+4. Set `GOOGLE_CLIENT_ID` in the relay's environment and redeploy/restart.
 5. In the app: Settings → Account → set the relay URL → **Sign in with Google**.
 
 Sessions are in-memory tokens issued after Google verifies the ID token on the relay.

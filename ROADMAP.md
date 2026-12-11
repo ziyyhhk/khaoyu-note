@@ -46,6 +46,9 @@ are earned during the pre-login defaults.
 editing while you're offline and changes sync back on your next visit, and Share copies an app
 deep link when a relay is configured.
 
+0.44.0 note (2026-12-11): the relay runs free over Tailscale instead — one launcher script starts
+it and exposes it to your tailnet, and Settings → Account has copyable setup commands.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is

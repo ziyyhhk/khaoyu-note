@@ -100,6 +100,11 @@ export const DOCUMENTATION_SECTIONS = [
       (<code>npm run web</code>), anyone opening that link on your network lands on the same board:
       edits appear live and each person's cursor shows their profile name and color. Friends on
       this machine also see each other's cursors between windows. Nothing leaves your network.</p>
+      <p><strong>Tailscale option:</strong> Run the relay on any PC in your Tailscale network and
+      expose it with <code>tailscale serve --bg 8787</code>; friends join your tailnet and paste
+      the printed <code>https://…ts.net</code> address into Settings &gt; Account on their PCs.
+      The relay host can be a spare always-on machine, so live editing continues while you are
+      offline.</p>
       <h3>No server account</h3>
       <p>Boards and settings work without an account, and there is no remote account to sign in to.
       Older databases may still contain unused account tables; the app does not use them for sync
