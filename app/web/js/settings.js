@@ -1587,25 +1587,89 @@ function renderLocalProfilePage(content) {
   const syncSection = document.createElement("div");
   syncSection.className = "mn-profile-section";
   const syncTitle = document.createElement("h3");
-  syncTitle.textContent = t("account.liveSync", "Live sync with friends");
+  syncTitle.textContent = t("account.workTogether", "Work together with friends");
   const syncHint = document.createElement("p");
   syncHint.className = "mn-prefs-note";
   syncHint.textContent = t(
     "account.liveSyncHint",
-    "Optional: paste the address of your Khaoyu live relay (cloud/relay.mjs deployed anywhere, for example https://your-relay.example.com). With it set, friends with the board link edit together from anywhere — no web host to run yourself."
+    "Paste the relay address here. Your friends paste the same address in their app. Then open a board and click Share — you edit the same board live, and friends keep working here even when you are offline."
   );
   const syncField = document.createElement("label");
   syncField.className = "mn-profile-field";
   const syncLabel = document.createElement("span");
-  syncLabel.textContent = t("account.syncServer", "Live sync server URL");
+  syncLabel.textContent = t("account.syncServerLabel", "Your live connection address");
   const syncInput = document.createElement("input");
   syncInput.className = "ky-input";
   syncInput.type = "url";
   syncInput.name = "syncUrl";
   syncInput.value = settings.syncUrl || "";
-  syncInput.placeholder = "https://your-relay.example.com";
+  syncInput.placeholder = "https://your-pc.tailnet-xxxx.ts.net";
   syncInput.spellcheck = false;
   syncField.append(syncLabel, syncInput);
+  const syncSteps = document.createElement("ol");
+  syncSteps.className = "mn-prefs-note";
+  for (const [index, step] of [
+    "Relay PC: run cloud/start-tailscale.ps1 (prints your address).",
+    "Friends: install Tailscale, join your network, install Khaoyu.",
+    "Everyone pastes the same address above.",
+    "Open a board → Share → send the link.",
+  ].entries()) {
+    const item = document.createElement("li");
+    item.textContent = t(`account.syncStep${index + 1}`, step);
+    syncSteps.append(item);
+  }
+  const syncStatus = document.createElement("p");
+  syncStatus.className = "mn-prefs-note";
+  syncStatus.setAttribute("data-sync-status", "");
+  syncStatus.setAttribute("role", "status");
+  const syncNotSetUpText = t(
+    "account.syncNotSetUp",
+    "Not set up yet — paste a relay address above."
+  );
+  const syncStatusConnectedText = t(
+    "account.syncConnected",
+    "Connected. Friends with the same address and your board link can edit with you."
+  );
+  const syncStatusUnreachableText = t(
+    "account.syncUnreachable",
+    "Cannot reach the relay. Check the address, and that the relay PC is on and start-tailscale was run."
+  );
+  syncStatus.textContent = syncInput.value.trim()
+    ? t("account.syncPressTest", "Press Test connection.")
+    : syncNotSetUpText;
+  const syncActions = document.createElement("div");
+  syncActions.className = "mn-prefs-row";
+  const testConnectionButton = document.createElement("button");
+  testConnectionButton.type = "button";
+  testConnectionButton.className = "mn-btn";
+  testConnectionButton.textContent = t("account.testConnection", "Test connection");
+  const testSyncConnection = async () => {
+    const syncUrl = syncInput.value.trim().replace(/\/+$/, "");
+    if (!syncUrl) {
+      syncStatus.textContent = syncNotSetUpText;
+      return;
+    }
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 4000);
+    testConnectionButton.disabled = true;
+    syncStatus.textContent = t("account.syncChecking", "Checking the connection...");
+    try {
+      const response = await fetch(`${syncUrl}/health`, { signal: controller.signal });
+      if (!response.ok) throw new Error("Relay health check failed");
+      if (syncInput.value.trim().replace(/\/+$/, "") === syncUrl) {
+        syncStatus.textContent = syncStatusConnectedText;
+      }
+    } catch {
+      if (syncInput.value.trim().replace(/\/+$/, "") === syncUrl) {
+        syncStatus.textContent = syncStatusUnreachableText;
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      testConnectionButton.disabled = false;
+    }
+  };
+  testConnectionButton.addEventListener("click", () => void testSyncConnection());
+  syncActions.append(testConnectionButton);
   const googleButton = document.createElement("button");
   googleButton.type = "button";
   googleButton.className = "mn-btn";
@@ -1613,9 +1677,21 @@ function renderLocalProfilePage(content) {
   googleButton.addEventListener("click", () => void signInWithGoogle(syncInput, showStatus));
   syncInput.addEventListener("change", () => {
     setValue("syncUrl", syncInput.value.trim().replace(/\/+$/, ""), false);
+    syncStatus.textContent = syncInput.value.trim()
+      ? t("account.syncPressTest", "Press Test connection.")
+      : syncNotSetUpText;
   });
-  syncSection.append(syncTitle, syncHint, syncField, googleButton);
+  syncSection.append(
+    syncTitle,
+    syncHint,
+    syncField,
+    syncSteps,
+    syncStatus,
+    syncActions,
+    googleButton
+  );
   details.append(syncSection);
+  if (syncInput.value.trim()) void testSyncConnection();
 
   // ---------------------------------------------------------- Tailscale relay
   const tailscaleSection = document.createElement("div");

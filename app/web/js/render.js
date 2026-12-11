@@ -12,6 +12,7 @@ import {
   columnSummary,
   getCard,
   layoutColumns,
+  localIdentity,
   MIN_CARD_H,
   SWATCHES,
   visibleCards,
@@ -292,26 +293,31 @@ function contentFor(card) {
     }
 
     case "comment": {
+      const identity = localIdentity();
       const messages = (card.messages || [])
-        .map(
-          (message) => `<div class="mn-msg${message.done ? " is-done" : ""}" data-msg="${message.id}">
+        .map((message) => {
+          const authorName = String(message.author || "").trim();
+          const mine = message.authorId ? message.authorId === identity.id : authorName === "You";
+          const label = mine ? "You" : authorName || "Unknown";
+          const color = safeAvatarColor(message.authorColor);
+          return `<div class="mn-msg${mine ? " is-mine" : ""}${message.done ? " is-done" : ""}" data-msg="${message.id}">
             <input type="checkbox" class="mn-check mn-msg-check" data-msg-check="${message.id}" ${
             message.done ? "checked" : ""
           } title="Mark comment done" />
-            <span class="mn-avatar">${escapeHtml(initials("You"))}</span>
-            <div class="mn-msg-body"><span class="mn-msg-meta"><span class="mn-msg-author">You</span><span class="mn-msg-time">${escapeHtml(
+            <span class="mn-avatar" style="background:${escapeHtml(color)}">${escapeHtml(initials(authorName))}</span>
+            <div class="mn-msg-body"><span class="mn-msg-meta"><span class="mn-msg-author">${escapeHtml(label)}</span><span class="mn-msg-time">${escapeHtml(
               formatCommentTime(message.ts)
             )}</span></span><span class="mn-msg-text">${escapeHtml(message.text)}</span></div>
             <button type="button" class="mn-msg-menu" data-action="comment-menu" data-msg="${
               message.id
             }" title="Comment actions">${icon("more", 13)}</button>
-          </div>`
-        )
+          </div>`;
+        })
         .join("");
       return `<div class="mn-comment">
         <div class="mn-comment-rows">${messages || `<div class="mn-comment-empty">No comments yet</div>`}</div>
         <div class="mn-comment-row">
-          <span class="mn-avatar mn-avatar-me">${escapeHtml(initials("You"))}</span>
+          <span class="mn-avatar mn-avatar-me" style="background:${escapeHtml(safeAvatarColor(identity.color))}">${escapeHtml(initials(identity.name))}</span>
           <input class="mn-field-input mn-comment-input" data-field="comment-draft" placeholder="Comment" />
           <button class="mn-primary-btn" data-action="send-comment">Send</button>
         </div>
@@ -708,11 +714,12 @@ function videoEmbedInfo(url, { autoplay = false, loop = false } = {}) {
   return null;
 }
 function initials(name) {
-  return name
-    .split(/\s+/)
-    .map((part) => part.charAt(0).toUpperCase())
-    .join("")
-    .slice(0, 2);
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  return parts.slice(0, 2).map((part) => part.charAt(0).toUpperCase()).join("") || "?";
+}
+
+function safeAvatarColor(value) {
+  return /^#[0-9a-f]{6}$/i.test(String(value || "")) ? String(value) : "#7B4FB0";
 }
 
 // ------------------------------------------------------------------ build

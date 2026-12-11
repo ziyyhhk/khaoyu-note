@@ -2,6 +2,7 @@
 
 import * as bridge from "./bridge.js";
 import { icon } from "./icons.js";
+import { localIdentity } from "./model.js";
 import { ingestComments } from "./notifications.js";
 import { notify, openBoard, setSelection, state, subscribe } from "./store.js";
 import { formatCommentTime } from "./time.js";
@@ -102,7 +103,9 @@ async function collectComments() {
           messageId: message.id || `${card.id}:${index}:${message.ts || 0}`,
           boardTitle: meta?.title || doc.title || "Board",
           path,
-          author: "You",
+          author: String(message.author || "").trim(),
+          authorColor: message.authorColor || "",
+          authorId: message.authorId || "",
           text: message.text || "",
           ts: message.ts || 0,
         });
@@ -172,15 +175,19 @@ function renderPanel(items) {
     return;
   }
 
+  const identity = localIdentity();
   for (const item of items) {
+    const authorName = String(item.author || "").trim();
+    const mine = item.authorId ? item.authorId === identity.id : authorName === "You";
+    const label = mine ? "You" : authorName || "Unknown";
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "mn-comments-item";
+    button.className = `mn-comments-item${mine ? " is-mine" : ""}`;
     button.innerHTML = `
-      <span class="mn-avatar">${initials(item.author)}</span>
+      <span class="mn-avatar" style="background:${escape(safeAvatarColor(item.authorColor))}">${escape(initials(authorName))}</span>
       <span class="mn-comments-item-body">
         <span class="mn-comments-text">${escape(item.text)}</span>
-        <span class="mn-comments-meta">${escape(item.path)}<span class="mn-comments-dot">·</span>${escape(
+        <span class="mn-comments-meta">${escape(label)}<span class="mn-comments-dot">·</span>${escape(item.path)}<span class="mn-comments-dot">·</span>${escape(
           formatCommentTime(item.ts) || relativeTime(item.ts)
         )}</span>
       </span>`;
@@ -209,11 +216,12 @@ async function focusComment(item) {
 }
 
 function initials(name) {
-  return String(name || "You")
-    .split(/\s+/)
-    .map((part) => part.charAt(0).toUpperCase())
-    .join("")
-    .slice(0, 2);
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  return parts.slice(0, 2).map((part) => part.charAt(0).toUpperCase()).join("") || "?";
+}
+
+function safeAvatarColor(value) {
+  return /^#[0-9a-f]{6}$/i.test(String(value || "")) ? String(value) : "#7B4FB0";
 }
 
 function relativeTime(seconds) {
