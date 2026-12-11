@@ -1617,6 +1617,63 @@ function renderLocalProfilePage(content) {
   syncSection.append(syncTitle, syncHint, syncField, googleButton);
   details.append(syncSection);
 
+  // ---------------------------------------------------------- Tailscale relay
+  const tailscaleSection = document.createElement("div");
+  tailscaleSection.className = "mn-profile-section";
+  const tailscaleTitle = document.createElement("h3");
+  tailscaleTitle.textContent = t("account.tailscale", "Tailscale");
+  const tailscaleHint = document.createElement("p");
+  tailscaleHint.className = "mn-prefs-note";
+  tailscaleHint.textContent = t(
+    "account.tailscaleHint",
+    "No server bills: run the relay on a PC in your Tailscale network (cloud/start-tailscale.ps1 or .sh), then paste the printed https://…ts.net address above on this PC and each friend's app. Friends join your tailnet in the Tailscale admin console."
+  );
+  const copyCommand = async (command, successKey, successFallback) => {
+    if (!navigator.clipboard?.writeText) {
+      showStatus(
+        `${t("account.clipboardUnavailable", "Clipboard unavailable — copy this command manually:")} ${command}`,
+        true
+      );
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(command);
+      showStatus(t(successKey, successFallback));
+    } catch {
+      showStatus(
+        `${t("account.clipboardUnavailable", "Clipboard unavailable — copy this command manually:")} ${command}`,
+        true
+      );
+    }
+  };
+  const relayCommandButton = document.createElement("button");
+  relayCommandButton.type = "button";
+  relayCommandButton.className = "mn-btn";
+  relayCommandButton.textContent = t("account.copyRelayCommand", "Copy relay command");
+  relayCommandButton.addEventListener("click", () =>
+    void copyCommand(
+      "node cloud/relay.mjs",
+      "account.relayCommandCopied",
+      "Relay command copied to clipboard."
+    )
+  );
+  const tailscaleCommandButton = document.createElement("button");
+  tailscaleCommandButton.type = "button";
+  tailscaleCommandButton.className = "mn-btn";
+  tailscaleCommandButton.textContent = t("account.copyTailscaleCommand", "Copy Tailscale command");
+  tailscaleCommandButton.addEventListener("click", () =>
+    void copyCommand(
+      "tailscale serve --bg 8787",
+      "account.tailscaleCommandCopied",
+      "Tailscale command copied to clipboard."
+    )
+  );
+  const tailscaleActions = document.createElement("div");
+  tailscaleActions.className = "mn-account-actions";
+  tailscaleActions.append(relayCommandButton, tailscaleCommandButton);
+  tailscaleSection.append(tailscaleTitle, tailscaleHint, tailscaleActions);
+  details.append(tailscaleSection);
+
   const page = document.createElement("div");
   page.className = "mn-profile";
   page.append(picture, details, status);

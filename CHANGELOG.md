@@ -11,6 +11,19 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-11
+
+Live sharing over Tailscale: run the relay on any PC in your tailnet with one script, and friends
+edit together from anywhere — no paid hosts, no card.
+
+### Added
+
+- **Tailscale launcher scripts** (`cloud/start-tailscale.ps1` / `.sh`): start the relay, expose it
+  with `tailscale serve`, and print the `https://…ts.net` address to paste into the app.
+- **Tailscale helper in Settings → Account**: one-click copy buttons for the relay and
+  `tailscale serve` commands, with invite instructions for friends.
+- `npm run relay` shortcut for starting the live relay.
+
 ## [0.43.0] - 2026-12-11
 
 Opening a shared board link now just works: the app downloads the board from your live relay
