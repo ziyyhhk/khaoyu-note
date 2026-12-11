@@ -84,6 +84,7 @@ jobs:
             libssl-dev \
             build-essential \
             rpm \
+            lld \
             curl wget file
 
       - name: Install frontend dependencies
@@ -109,6 +110,9 @@ jobs:
         shell: bash
         env:
           CI: "true"
+          CARGO_INCREMENTAL: "0"
+          CARGO_TERM_COLOR: "never"
+          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
           # Intentionally omit APPLE_* variables: unsigned DMG builds must not import a keychain.
         run: |
           set -o pipefail

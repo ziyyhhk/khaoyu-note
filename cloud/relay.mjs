@@ -1,0 +1,251 @@
+// Khaoyu Note live relay: presence cursors and board snapshots for people who are not on the
+// same network. Zero dependencies — deploy the folder's parent repo file anywhere Node runs
+// (Render, Fly.io, Railway free tiers all work: start command `node cloud/relay.mjs`).
+//
+// Env: PORT, RELAY_TOKEN (shared secret, optional), GOOGLE_CLIENT_ID (enables Gmail sign-in).
+// Sessions from Google sign-in are kept in memory; restart signs everyone out again.
+import http from "node:http";
+import crypto from "node:crypto";
+
+const PORT = Number(process.env.PORT || 8787);
+const RELAY_TOKEN = process.env.RELAY_TOKEN || "";
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
+
+const rooms = new Map(); // boardId -> { clients:Set, presence:Map, board:{updatedAt,data}|null }
+const sessions = new Map(); // token -> { email, name, picture }
+let googleCerts = null;
+let googleCertsAt = 0;
+
+function roomFor(boardId) {
+  let room = rooms.get(boardId);
+  if (!room) {
+    room = { clients: new Set(), presence: new Map(), board: null, lastSeen: Date.now() };
+    rooms.set(boardId, room);
+  }
+  room.lastSeen = Date.now();
+  return room;
+}
+
+function cors(response) {
+  response.setHeader("Access-Control-Allow-Origin", "*");
+  response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  response.setHeader("Access-Control-Allow-Headers", "content-type, authorization, x-relay-token, x-khaoyu-tab");
+}
+
+function sendJson(response, status, value) {
+  const body = JSON.stringify(value);
+  response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(body);
+}
+
+function authorized(request, url) {
+  if (!RELAY_TOKEN && !GOOGLE_CLIENT_ID) return true;
+  const header = String(request.headers.authorization || "");
+  const bearer = header.startsWith("Bearer ") ? header.slice(7) : "";
+  const supplied = bearer || String(url.searchParams.get("token") || request.headers["x-relay-token"] || "");
+  if (RELAY_TOKEN && supplied === RELAY_TOKEN) return true;
+  return Boolean(supplied && sessions.has(supplied));
+}
+
+function writeEvent(client, event, data) {
+  try {
+    client.response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function broadcast(room, senderTab, event, data) {
+  for (const client of room.clients) {
+    if (client.tab === senderTab) continue;
+    if (!writeEvent(client, event, data)) room.clients.delete(client);
+  }
+}
+
+async function verifyGoogleToken(idToken) {
+  if (!GOOGLE_CLIENT_ID) throw new Error("Google sign-in is not configured");
+  const parts = String(idToken || "").split(".");
+  if (parts.length !== 3) throw new Error("Invalid token");
+  const decode = (part) => Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64");
+  const header = JSON.parse(decode(parts[0]).toString("utf8"));
+  const payload = JSON.parse(decode(parts[1]).toString("utf8"));
+  if (!googleCerts || Date.now() - googleCertsAt > 3600_000) {
+    const response = await fetch("https://www.googleapis.com/oauth2/v3/certs");
+    googleCerts = await response.json();
+    googleCertsAt = Date.now();
+  }
+  const jwk = googleCerts.keys?.find((key) => key.kid === header.kid);
+  if (!jwk) throw new Error("Unknown signing key");
+  const key = crypto.createPublicKey({ key: jwk, format: "jwk" });
+  const ok = crypto.verify("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key, decode(parts[2]));
+  if (!ok) throw new Error("Invalid signature");
+  if (payload.aud !== GOOGLE_CLIENT_ID) throw new Error("Wrong audience");
+  if (!["accounts.google.com", "https://accounts.google.com"].includes(payload.iss)) throw new Error("Wrong issuer");
+  if (!payload.exp || payload.exp * 1000 < Date.now()) throw new Error("Token expired");
+  return {
+    email: String(payload.email || ""),
+    name: String(payload.name || payload.email || "Guest"),
+    picture: String(payload.picture || ""),
+  };
+}
+
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    request.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > 16 * 1024 * 1024) {
+        reject(new Error("request body is too large"));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.on("error", reject);
+  });
+}
+
+const server = http.createServer(async (request, response) => {
+  cors(response);
+  try {
+    const url = new URL(request.url, `http://localhost:${PORT}`);
+    if (request.method === "OPTIONS") {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/config") {
+      sendJson(response, 200, { googleClientId: GOOGLE_CLIENT_ID, auth: GOOGLE_CLIENT_ID ? "google" : RELAY_TOKEN ? "token" : "open" });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/health") {
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/auth/google") {
+      const body = JSON.parse((await readBody(request)) || "{}");
+      const profile = await verifyGoogleToken(body.idToken);
+      const token = crypto.randomBytes(24).toString("hex");
+      sessions.set(token, profile);
+      sendJson(response, 200, { token, profile });
+      return;
+    }
+    if (!authorized(request, url)) {
+      sendJson(response, 401, { error: "Sign-in required" });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/events") {
+      const boardId = String(url.searchParams.get("board") || "");
+      const tab = String(url.searchParams.get("tab") || "").slice(0, 80);
+      if (!boardId || !tab) {
+        sendJson(response, 400, { error: "board and tab required" });
+        return;
+      }
+      const room = roomFor(boardId);
+      response.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      response.write("retry: 1500\n\n");
+      const client = { response, tab };
+      room.clients.add(client);
+      writeEvent(client, "ready", { tab });
+      for (const data of room.presence.values()) writeEvent(client, "presence", data);
+      if (room.board) writeEvent(client, "board", { boardId, updatedAt: room.board.updatedAt });
+      const heartbeat = setInterval(() => {
+        try { response.write(": heartbeat\n\n"); } catch { room.clients.delete(client); }
+      }, 20_000);
+      heartbeat.unref?.();
+      request.on("close", () => {
+        clearInterval(heartbeat);
+        room.clients.delete(client);
+        const known = room.presence.get(tab);
+        if (known && ![...room.clients].some((other) => other.tab === tab)) {
+          room.presence.delete(tab);
+          broadcast(room, tab, "presence", { tab, boardId, left: true });
+        }
+      });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/presence") {
+      const body = JSON.parse((await readBody(request)) || "{}");
+      const tab = String(request.headers["x-khaoyu-tab"] || body.tab || "").slice(0, 80);
+      const boardId = String(body.boardId || "").slice(0, 80);
+      if (!tab || !boardId) {
+        sendJson(response, 400, { error: "tab and boardId required" });
+        return;
+      }
+      const room = roomFor(boardId);
+      if (body.left) {
+        room.presence.delete(tab);
+        broadcast(room, tab, "presence", { tab, boardId, left: true });
+      } else {
+        const x = Number(body.x);
+        const y = Number(body.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          sendJson(response, 400, { error: "finite x and y required" });
+          return;
+        }
+        const data = {
+          tab,
+          boardId,
+          name: String(body.name || "Guest").slice(0, 40),
+          color: /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5B6BD6",
+          x,
+          y,
+        };
+        room.presence.set(tab, data);
+        broadcast(room, tab, "presence", data);
+      }
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/board") {
+      const body = JSON.parse((await readBody(request)) || "{}");
+      const tab = String(request.headers["x-khaoyu-tab"] || body.tab || "").slice(0, 80);
+      const boardId = String(body.boardId || "").slice(0, 80);
+      const updatedAt = Number(body.updatedAt) || 0;
+      if (!boardId || !body.data || typeof body.data !== "object") {
+        sendJson(response, 400, { error: "boardId and board data required" });
+        return;
+      }
+      const room = roomFor(boardId);
+      if (!room.board || updatedAt > room.board.updatedAt) {
+        room.board = { updatedAt, data: body.data };
+        broadcast(room, tab, "board", { boardId, updatedAt });
+      }
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+    const boardMatch = url.pathname.match(/^\/board\/(.+)$/);
+    if (request.method === "GET" && boardMatch) {
+      const room = rooms.get(decodeURIComponent(boardMatch[1]));
+      if (!room?.board) {
+        sendJson(response, 404, { error: "No shared snapshot yet" });
+        return;
+      }
+      sendJson(response, 200, { boardId: decodeURIComponent(boardMatch[1]), updatedAt: room.board.updatedAt, data: room.board.data });
+      return;
+    }
+    sendJson(response, 404, { error: "not found" });
+  } catch (error) {
+    if (!response.headersSent) sendJson(response, 500, { error: String(error?.message || error) });
+    else response.end();
+  }
+});
+
+// Forget idle rooms so a long-running relay does not grow without bound.
+setInterval(() => {
+  const now = Date.now();
+  for (const [boardId, room] of rooms) {
+    if (!room.clients.size && now - room.lastSeen > 3600_000) rooms.delete(boardId);
+  }
+}, 600_000).unref?.();
+
+server.listen(PORT, () => {
+  console.log(`Khaoyu Note live relay on port ${PORT} (google=${GOOGLE_CLIENT_ID ? "on" : "off"}, token=${RELAY_TOKEN ? "on" : "off"})`);
+});

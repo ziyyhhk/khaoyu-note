@@ -11,6 +11,26 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-11
+
+Live editing no longer needs anything running on your own machine: deploy the bundled relay
+anywhere Node runs (free tiers work), paste its address into Settings → Account, and friends edit
+the same board in real time with labeled cursors — optionally signed in with Google.
+
+### Added
+
+- **Cloud live relay** (`cloud/relay.mjs`): a zero-dependency server that relays presence cursors
+  and board snapshots between everyone viewing a board. Deploy instructions in `cloud/README.md`.
+- **Live sync server setting** in Settings → Account, plus **Sign in with Google** when the relay
+  is configured with a Google client ID. Sessions are verified by the relay; nothing is sent to
+  Google beyond the sign-in itself.
+- Board snapshots sync through the relay: newer snapshots from friends are applied live (never
+  mid-edit locally), and your saves publish to the room.
+
+### Changed
+
+- Installer builds link faster on Linux (lld) and skip incremental compilation in CI.
+
 ## [0.41.0] - 2026-12-11
 
 Settings gains a local Account profile, and boards become shareable in real time: open the same

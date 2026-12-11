@@ -4,7 +4,7 @@
 // coordinates, throttled, and expire after a few seconds without an update.
 import * as bridge from "./bridge.js";
 import { icon } from "./icons.js";
-import { state, subscribe } from "./store.js";
+import { notify, state, subscribe } from "./store.js";
 
 const PALETTE = ["#D64545", "#E08A00", "#2F8F46", "#2B6CB0", "#7B4FB0", "#0E7C7B", "#C2497A", "#5B6BD6"];
 const CURSOR_TTL_MS = 5000;
@@ -14,6 +14,9 @@ const CHANNEL_NAME = "khaoyu-presence";
 let clientId = "";
 let layer = null;
 let channel = null;
+let relayEvents = null;
+let relayBoardId = "";
+let boardTimer = 0;
 let lastSentAt = 0;
 let pendingTimer = 0;
 let pendingPoint = null;
@@ -31,6 +34,33 @@ function localProfile() {
   } catch {
     return {};
   }
+}
+
+function relayUrl() {
+  try {
+    const value = JSON.parse(localStorage.getItem("ky.settings") || "{}").syncUrl || "";
+    return String(value).trim().replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function relayToken() {
+  try {
+    return localStorage.getItem("ky.relayToken") || "";
+  } catch {
+    return "";
+  }
+}
+
+function relayHeaders(extra = {}) {
+  const token = relayToken();
+  return {
+    "content-type": "application/json",
+    "x-khaoyu-tab": clientId,
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+    ...extra,
+  };
 }
 
 function selfIdentity() {
@@ -128,6 +158,16 @@ function transportSend(data) {
   } catch {
     /* channel closed */
   }
+  const relay = relayUrl();
+  if (relay) {
+    fetch(`${relay}/presence`, {
+      method: "POST",
+      headers: relayHeaders(),
+      body: JSON.stringify(data),
+      keepalive: true,
+    }).catch(() => {});
+    return;
+  }
   if (bridge.hasWeb) {
     fetch("/api/presence", {
       method: "POST",
@@ -190,6 +230,93 @@ function sendLeave() {
   transportSend({ tab: clientId, boardId: state.board.id, left: true });
 }
 
+// Board snapshots ride the relay too: sends are throttled, receives apply only when newer and
+// never while this window is mid-edit (the next local save then wins, by its newer timestamp).
+function queueBoardSnapshot() {
+  if (!relayUrl() || !state.board || state.editing) return;
+  if (boardTimer) return;
+  boardTimer = window.setTimeout(() => {
+    boardTimer = 0;
+    const relay = relayUrl();
+    if (!relay || !state.board || state.editing) return;
+    fetch(`${relay}/board`, {
+      method: "POST",
+      headers: relayHeaders(),
+      body: JSON.stringify({
+        tab: clientId,
+        boardId: state.board.id,
+        updatedAt: Date.now(),
+        data: state.board,
+      }),
+      keepalive: true,
+    }).catch(() => {});
+  }, 1500);
+}
+
+async function onRelayBoard(event) {
+  try {
+    const data = JSON.parse(event.data);
+    const relay = relayUrl();
+    if (!relay || !state.board || data.boardId !== state.board.id) return;
+    if (state.editing) return;
+    if (Number(data.updatedAt) <= (Number(state.board.updatedAt) || 0)) return;
+    const response = await fetch(`${relay}/board/${encodeURIComponent(data.boardId)}`, {
+      headers: relayHeaders(),
+    });
+    if (!response.ok) return;
+    const snapshot = await response.json();
+    if (!snapshot.data || state.editing || !state.board || snapshot.data.id !== state.board.id) return;
+    if (Number(snapshot.updatedAt) <= (Number(state.board.updatedAt) || 0)) return;
+    state.board = snapshot.data;
+    notify("board");
+  } catch {
+    /* relay unreachable; local editing continues */
+  }
+}
+
+function relayConnect() {
+  const relay = relayUrl();
+  const boardId = state.board?.id || "";
+  if (relayEvents && relayBoardId === boardId && relayUrl()) {
+    // Already connected to this room; a token/url change is handled by the caller closing first.
+    return;
+  }
+  try {
+    relayEvents?.close();
+  } catch {
+    /* already closed */
+  }
+  relayEvents = null;
+  relayBoardId = boardId;
+  if (!relay || !boardId) return;
+  try {
+    const token = relayToken();
+    const url = `${relay}/events?board=${encodeURIComponent(boardId)}&tab=${encodeURIComponent(clientId)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+    relayEvents = new EventSource(url);
+    relayEvents.addEventListener("presence", (event) => {
+      try {
+        upsertRemote(JSON.parse(event.data));
+      } catch {
+        /* malformed presence payload */
+      }
+    });
+    relayEvents.addEventListener("board", onRelayBoard);
+  } catch {
+    relayEvents = null;
+  }
+}
+
+function reconnectRelay() {
+  try {
+    relayEvents?.close();
+  } catch {
+    /* already closed */
+  }
+  relayEvents = null;
+  relayBoardId = "";
+  relayConnect();
+}
+
 function shareBoard() {
   if (!state.board) return;
   const url = new URL(window.location.href);
@@ -199,9 +326,11 @@ function shareBoard() {
     window.dispatchEvent(
       new CustomEvent("mn:toast", {
         detail: {
-          message: bridge.hasWeb
-            ? "Board link copied — anyone with the link can open this board while the web host runs"
-            : "Board link copied — friends need the web host (npm run web) to open it",
+          message: relayUrl()
+            ? "Board link copied — friends can open it from anywhere while your relay runs"
+            : bridge.hasWeb
+              ? "Board link copied — anyone with the link can open this board while the web host runs"
+              : "Board link copied — friends need the web host (npm run web) or a live relay to open it",
         },
       })
     );
@@ -258,7 +387,10 @@ export function initPresence() {
     if (kind === "view" || kind === "board" || kind === "geometry") {
       for (const entry of remotes.values()) positionRemote(entry);
     }
+    if (kind === "board" && state.board?.id !== relayBoardId) relayConnect();
+    if (kind === "save") queueBoardSnapshot();
   });
+  window.addEventListener("mn:settings-changed", reconnectRelay);
   window.setInterval(pruneRemotes, 1000);
 
   const shareButton = document.getElementById("share-btn");
@@ -266,4 +398,6 @@ export function initPresence() {
     shareButton.innerHTML = icon("share", 16);
     shareButton.addEventListener("click", shareBoard);
   }
+
+  relayConnect();
 }

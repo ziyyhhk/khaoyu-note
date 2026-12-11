@@ -69,6 +69,7 @@ jobs:
             libxdo-dev \
             libssl-dev \
             build-essential \
+            lld \
             curl wget file
 
       - name: Install frontend dependencies
@@ -80,6 +81,9 @@ jobs:
         shell: bash
         env:
           CI: "true"
+          CARGO_INCREMENTAL: "0"
+          CARGO_TERM_COLOR: "never"
+          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
         run: npx tauri build --bundles ${{ matrix.bundles }}
 
       - name: Collect installer
