@@ -86,7 +86,8 @@ export const DOCUMENTATION_SECTIONS = [
     label: "Accounts and passkeys",
     html: `
       <p class="mn-docs-lead">Accounts are local to this device. The topbar avatar opens the local
-      account menu; no server, invitation, passkey or admin panel exists.</p>
+      account menu; no server, invitation, passkey or admin panel exists. Settings &gt; Account holds
+      the local profile: display name, avatar color and an optional avatar image.</p>
       <h3>Local account</h3>
       <ul>
         <li>The account protects this installation. It is created and managed on this computer.</li>
@@ -94,10 +95,15 @@ export const DOCUMENTATION_SECTIONS = [
         <li>Comments use the local identity <strong>You</strong> without a profile picture.</li>
         <li>There are no invitations, member roles, API tokens, passkeys or admin dashboard.</li>
       </ul>
+      <h3>Sharing a board live</h3>
+      <p>The Share button copies a link to the current board. While the web host runs
+      (<code>npm run web</code>), anyone opening that link on your network lands on the same board:
+      edits appear live and each person's cursor shows their profile name and color. Friends on
+      this machine also see each other's cursors between windows. Nothing leaves your network.</p>
       <h3>No server account</h3>
       <p>Boards and settings work without an account, and there is no remote account to sign in to.
-      Older databases may still contain unused account tables; the app does not use them for sync,
-      sharing or a remote identity.</p>
+      Older databases may still contain unused account tables; the app does not use them for sync
+      or a remote identity.</p>
     `,
   },
   {

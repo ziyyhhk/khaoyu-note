@@ -11,6 +11,30 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-11
+
+Settings gains a local Account profile, and boards become shareable in real time: open the same
+board in the web host from another tab, window or computer on your network and see each other's
+labeled cursors move live.
+
+### Added
+
+- **Account settings page** for the local profile: display name, avatar color and an optional
+  uploaded avatar image. The topbar avatar reflects the profile immediately, and comments and
+  presence cursors use the name and color. Everything stays on this machine.
+- **Live presence**: remote cursors with name flags appear on shared boards. In web-host mode
+  positions relay through the host's event stream; on this machine windows also see each other
+  directly. Cursors expire a few seconds after someone stops or leaves.
+- **Share button** in the top bar copies a link to the current board. Anyone opening it while the
+  web host runs (`npm run web`) lands on the same board, edits included.
+- `tools/test-presence.mjs` covers same-machine cursors and the share link; the web-host live
+  suite also checks cursors relay between pages through the host.
+
+### Changed
+
+- The top bar offers Share again (Sync stays hidden in the local-only build), and Settings lists
+  nine categories with Account first.
+
 ## [0.40.0] - 2026-12-06
 
 Text gets its own tools: a boxless Text card, font family and font size controls while editing, and

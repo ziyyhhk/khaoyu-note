@@ -68,7 +68,53 @@ export const DEFAULT_SETTINGS = {
   headingFont: "Georgia",
   bodyFont: "Plus Jakarta Sans",
   codeFont: "Space Mono",
+  profile: { name: "", color: "#7B4FB0", avatar: "" },
 };
+
+const PROFILE_COLORS = [
+  "#7B4FB0",
+  "#2563EB",
+  "#0F766E",
+  "#15803D",
+  "#B45309",
+  "#DC2626",
+  "#DB2777",
+  "#475569",
+];
+
+function normalizeProfile(value) {
+  const source = value && typeof value === "object" ? value : {};
+  const color = /^#[0-9a-f]{6}$/i.test(String(source.color || ""))
+    ? String(source.color)
+    : DEFAULT_SETTINGS.profile.color;
+  return {
+    name: String(source.name ?? "").slice(0, 80),
+    color,
+    avatar: String(source.avatar ?? ""),
+  };
+}
+
+export function profileInitials(name) {
+  const parts = String(name || "")
+    .trim()
+    .split(/[\s_-]+/)
+    .filter(Boolean);
+  if (!parts.length) return "?";
+  return parts
+    .slice(0, 2)
+    .map((part) => Array.from(part)[0].toUpperCase())
+    .join("");
+}
+
+function currentProfile() {
+  settings.profile = normalizeProfile(settings.profile);
+  return settings.profile;
+}
+
+function setProfile(patch) {
+  settings.profile = normalizeProfile({ ...settings.profile, ...patch });
+  persist();
+}
 
 const FONT_STACKS = {
   "Plus Jakarta Sans": '"Plus Jakarta Sans", Inter, "Segoe UI", system-ui, sans-serif',
@@ -112,7 +158,7 @@ const TOOL_LABELS = [
   ["text", "Text"],
 ];
 
-let settings = { ...DEFAULT_SETTINGS };
+let settings = { ...DEFAULT_SETTINGS, profile: normalizeProfile(null) };
 let systemGraphics = null;
 let storageStats = null;
 let overlay = null;
@@ -164,10 +210,14 @@ export async function initSettings() {
     const raw = await bridge.getSetting("ui_settings");
     if (raw) {
       const parsed = JSON.parse(raw);
-      settings = { ...DEFAULT_SETTINGS, ...parsed };
+      settings = {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        profile: normalizeProfile(parsed?.profile),
+      };
     }
   } catch {
-    settings = { ...DEFAULT_SETTINGS };
+    settings = { ...DEFAULT_SETTINGS, profile: normalizeProfile(null) };
   }
   applyGlobalSettings();
   void loadSystemGraphics();
@@ -284,6 +334,9 @@ export function openSettingsPage(page = null) {
       if (!row.key) continue;
       settings[row.key] = DEFAULT_SETTINGS[row.key];
     }
+    if (activePage === "account") {
+      settings.profile = normalizeProfile(null);
+    }
     if (activePage === "tools") {
       settings.hiddenTools = [];
       settings.toolOrder = [...DEFAULT_TOOL_ORDER];
@@ -382,6 +435,24 @@ function webviewLabel() {
 
 function pages() {
   return [
+    {
+      id: "account",
+      title: t("nav.account", "Account"),
+      rows: () => [
+        note(
+          t(
+            "account.localNote",
+            "Local profile for this computer only. It is not a server account."
+          )
+        ),
+        info(t("account.displayName", "Display name"), currentProfile().name.trim() || "Not set"),
+        info(t("account.avatarColor", "Avatar color"), currentProfile().color),
+        info(
+          t("account.avatarImage", "Avatar image"),
+          currentProfile().avatar ? "Custom image" : "Initials"
+        ),
+      ],
+    },
     {
       id: "general",
       title: t("nav.general"),
@@ -898,6 +969,8 @@ function renderContent() {
   } else if (activePage === "templates") {
     content.append(heading("Board templates"));
     renderTemplatesPage(content);
+  } else if (activePage === "account") {
+    renderLocalProfilePage(content);
   } else if (page) {
     content.append(heading(page.title));
     for (const row of page.rows()) content.append(buildRow(row));
@@ -1272,6 +1345,192 @@ async function performAccountLogout(all = false) {
     return;
   }
   window.location.reload();
+}
+
+function renderLocalProfilePage(content) {
+  content.append(heading(t("nav.account", "Account")));
+  const profile = currentProfile();
+
+  const intro = document.createElement("p");
+  intro.className = "mn-prefs-note";
+  intro.textContent = t(
+    "account.intro",
+    "Choose how your name and avatar appear on this computer, for example in comments and live cursors. This local profile stays in the app settings and is not a server account."
+  );
+  content.append(intro);
+
+  const status = document.createElement("p");
+  status.className = "mn-profile-status";
+  status.setAttribute("role", "status");
+  const showStatus = (message, isError = false) => {
+    statusText = message || "";
+    status.textContent = statusText;
+    status.classList.toggle("is-error", Boolean(isError));
+  };
+
+  // ---------------------------------------------------------- avatar preview
+  const picture = document.createElement("section");
+  picture.className = "mn-profile-section mn-profile-picture";
+  const preview = document.createElement("span");
+  preview.className = "mn-profile-avatar";
+  preview.setAttribute("aria-hidden", "true");
+  const paintPreview = () => {
+    const current = currentProfile();
+    const imageUrl = current.avatar ? bridge.assetUrl(current.avatar) : "";
+    preview.classList.toggle("has-image", Boolean(imageUrl));
+    preview.style.backgroundImage = imageUrl
+      ? `url("${imageUrl.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}")`
+      : "";
+    preview.style.backgroundColor = current.color;
+    preview.style.color = "#fff";
+    preview.textContent = imageUrl ? "" : profileInitials(current.name);
+  };
+  paintPreview();
+
+  const pictureCopy = document.createElement("div");
+  pictureCopy.className = "mn-profile-picture-copy";
+  const pictureTitle = document.createElement("h3");
+  pictureTitle.textContent = t("account.avatar", "Avatar");
+  const pictureHint = document.createElement("p");
+  pictureHint.className = "mn-prefs-note";
+  pictureHint.textContent = t(
+    "account.avatarHint",
+    "Upload a PNG, JPEG or GIF under 10 MB. It is cropped to a 256 px square and stored as a local asset."
+  );
+  const uploadInput = document.createElement("input");
+  uploadInput.type = "file";
+  uploadInput.accept = "image/png,image/jpeg,image/gif";
+  uploadInput.hidden = true;
+  uploadInput.setAttribute("aria-label", t("account.uploadAvatar", "Upload avatar image"));
+  const upload = document.createElement("button");
+  upload.type = "button";
+  upload.className = "mn-btn";
+  upload.textContent = t("account.uploadAvatar", "Upload avatar image");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "mn-btn mn-btn-quiet";
+  remove.textContent = t("account.removeAvatar", "Remove image");
+  remove.disabled = !profile.avatar;
+  const pictureActions = document.createElement("div");
+  pictureActions.className = "mn-account-actions";
+  pictureActions.append(upload, remove);
+  upload.addEventListener("click", () => uploadInput.click());
+  uploadInput.addEventListener("change", async () => {
+    const file = uploadInput.files?.[0];
+    uploadInput.value = "";
+    if (!file) return;
+    upload.disabled = true;
+    try {
+      const dataUrl = await resizeAvatarImage(file);
+      const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      const path = await bridge.storeAsset("avatar.jpg", base64);
+      if (!path) throw new Error("Could not store the avatar image.");
+      setProfile({ avatar: path });
+      remove.disabled = false;
+      paintPreview();
+      showStatus(t("account.avatarSaved", "Avatar image updated."));
+    } catch (error) {
+      showStatus(errorText(error, t("account.avatarFailed", "Could not use that image.")), true);
+    } finally {
+      upload.disabled = false;
+    }
+  });
+  remove.addEventListener("click", () => {
+    setProfile({ avatar: "" });
+    remove.disabled = true;
+    paintPreview();
+    showStatus(t("account.avatarRemoved", "Avatar image removed. Showing initials."));
+  });
+  pictureCopy.append(pictureTitle, pictureActions, pictureHint, uploadInput);
+  picture.append(preview, pictureCopy);
+
+  // ---------------------------------------------------------- display name
+  const details = document.createElement("section");
+  details.className = "mn-profile-section";
+  const nameField = document.createElement("label");
+  nameField.className = "mn-profile-field";
+  const nameLabel = document.createElement("span");
+  nameLabel.textContent = t("account.displayName", "Display name");
+  const nameInput = document.createElement("input");
+  nameInput.className = "ky-input";
+  nameInput.type = "text";
+  nameInput.name = "profileName";
+  nameInput.value = profile.name;
+  nameInput.placeholder = t("account.namePlaceholder", "Your name");
+  nameInput.autocomplete = "name";
+  nameInput.spellcheck = false;
+  nameInput.maxLength = 80;
+  nameField.append(nameLabel, nameInput);
+  const nameHint = document.createElement("p");
+  nameHint.className = "mn-prefs-note";
+  nameHint.textContent = t(
+    "account.nameHint",
+    "Shown next to your avatar. Leave it empty to fall back to your signed-in account name in the top bar."
+  );
+  nameInput.addEventListener("input", () => {
+    setProfile({ name: nameInput.value });
+    paintPreview();
+  });
+  nameInput.addEventListener("blur", () => {
+    const trimmed = nameInput.value.trim();
+    if (trimmed !== nameInput.value) {
+      nameInput.value = trimmed;
+      setProfile({ name: trimmed });
+      paintPreview();
+    }
+  });
+  details.append(nameField, nameHint);
+
+  // ---------------------------------------------------------- avatar color
+  const colorRow = document.createElement("div");
+  colorRow.className = "mn-prefs-row";
+  const colorLabel = document.createElement("span");
+  colorLabel.className = "mn-prefs-label";
+  colorLabel.textContent = t("account.avatarColor", "Avatar color");
+  const swatches = document.createElement("div");
+  swatches.style.display = "flex";
+  swatches.style.flexWrap = "wrap";
+  swatches.style.gap = "8px";
+  swatches.setAttribute("role", "group");
+  swatches.setAttribute("aria-label", t("account.avatarColor", "Avatar color"));
+  const paintSwatches = () => {
+    const selected = currentProfile().color.toLowerCase();
+    for (const button of swatches.children) {
+      const isSelected = String(button.dataset.color || "").toLowerCase() === selected;
+      button.setAttribute("aria-pressed", String(isSelected));
+      button.style.borderColor = isSelected ? "var(--ky-text)" : "transparent";
+    }
+  };
+  for (const color of PROFILE_COLORS) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.color = color;
+    button.title = color;
+    button.setAttribute("aria-label", `${t("account.avatarColor", "Avatar color")} ${color}`);
+    button.style.width = "26px";
+    button.style.height = "26px";
+    button.style.borderRadius = "50%";
+    button.style.border = "2px solid transparent";
+    button.style.padding = "0";
+    button.style.backgroundColor = color;
+    button.style.cursor = "pointer";
+    button.style.flex = "none";
+    button.addEventListener("click", () => {
+      setProfile({ color });
+      paintPreview();
+      paintSwatches();
+      showStatus(t("account.colorSaved", "Avatar color updated."));
+    });
+    swatches.append(button);
+  }
+  paintSwatches();
+  colorRow.append(colorLabel, swatches);
+  details.append(colorRow);
+
+  const page = document.createElement("div");
+  page.className = "mn-profile";
+  page.append(picture, details, status);
+  content.append(page);
 }
 
 function renderAccountPage(content) {

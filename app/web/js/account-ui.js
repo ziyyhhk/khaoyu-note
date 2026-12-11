@@ -3,7 +3,7 @@
 import * as bridge from "./bridge.js";
 import { icon } from "./icons.js";
 import { authState, initAuth, login, setupAdmin, subscribeAuth } from "./auth.js";
-import { openSettingsPage } from "./settings.js";
+import { getSettings, openSettingsPage, profileInitials } from "./settings.js";
 
 let avatarButton = null;
 let gate = null;
@@ -31,6 +31,15 @@ function displayNameFor(user) {
   if (!user) return "Guest";
   const composed = `${user.firstName || ""} ${user.lastName || ""}`.trim();
   return user.displayName || composed || user.username || "Account";
+}
+
+function localProfile() {
+  const profile = getSettings()?.profile;
+  if (!profile || typeof profile !== "object") return null;
+  const name = String(profile.name || "").trim();
+  const avatar = String(profile.avatar || "").trim();
+  const color = /^#[0-9a-f]{6}$/i.test(String(profile.color || "")) ? String(profile.color) : "";
+  return name || avatar ? { name, avatar, color } : null;
 }
 
 function initialsFor(user) {
@@ -77,6 +86,7 @@ export function initAccountUI(elements = {}) {
   window.addEventListener("mn:open-account", () => openSettingsPage("account"));
   window.addEventListener("mn:open-login", () => openLoginOverlay());
   subscribeAuth(() => renderAvatar());
+  window.addEventListener("mn:settings-changed", () => renderAvatar());
   renderAvatar();
 }
 
@@ -86,6 +96,41 @@ function renderAvatar() {
   const tone = toneFor(user);
   avatarButton.dataset.tone = tone;
   avatarButton.classList.toggle("is-guest", !user);
+  const local = localProfile();
+  const localImage = local?.avatar ? bridge.assetUrl(local.avatar) : "";
+  if (localImage) {
+    avatarButton.textContent = "";
+    avatarButton.classList.add("has-image");
+    avatarButton.style.setProperty(
+      "--mn-avatar-image",
+      `url("${localImage.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}")`
+    );
+    avatarButton.style.removeProperty("--mn-avatar-bg");
+    avatarButton.style.removeProperty("--mn-avatar-fg");
+    const label = `Account menu for ${local.name || displayNameFor(user)}${
+      user?.role === "admin" ? ", admin" : ""
+    }`;
+    avatarButton.setAttribute("aria-label", label);
+    avatarButton.setAttribute("title", label);
+    return;
+  }
+  if (local?.name) {
+    avatarButton.textContent = profileInitials(local.name);
+    avatarButton.classList.remove("has-image");
+    avatarButton.style.removeProperty("--mn-avatar-image");
+    if (local.color) {
+      avatarButton.style.setProperty("--mn-avatar-bg", local.color);
+      avatarButton.style.setProperty("--mn-avatar-fg", "#fff");
+    } else {
+      avatarButton.style.removeProperty("--mn-avatar-bg");
+      avatarButton.style.removeProperty("--mn-avatar-fg");
+    }
+    const label = `Account menu for ${local.name}${user?.role === "admin" ? ", admin" : ""}`;
+    avatarButton.setAttribute("aria-label", label);
+    avatarButton.setAttribute("title", label);
+    return;
+  }
+  avatarButton.style.removeProperty("--mn-avatar-fg");
   if (user?.avatarUrl) {
     avatarButton.textContent = "";
     avatarButton.classList.add("has-image");

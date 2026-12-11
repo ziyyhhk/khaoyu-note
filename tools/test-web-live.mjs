@@ -101,6 +101,14 @@ try {
   db.close();
   await pageB.waitForFunction(async () => (await import("/js/store.js")).state.board?.title === "Live from desktop", null, { timeout: 6000 });
   check("a direct SQLite/desktop write reaches a web page without reload", (await pageB.evaluate(() => window.__liveMarker)) === "still-here");
+
+  // Presence cursors relay over the web host between the two pages.
+  await pageA.mouse.move(420, 320, { steps: 8 });
+  await pageB.waitForSelector(".mn-remote-cursor", { timeout: 8000 });
+  check("page B sees page A's cursor through the web host", (await pageB.locator(".mn-remote-cursor").count()) === 1);
+  await pageB.mouse.move(560, 380, { steps: 8 });
+  await pageA.waitForSelector(".mn-remote-cursor", { timeout: 8000 }).catch(() => {});
+  check("page A sees page B's cursor through the web host", (await pageA.locator(".mn-remote-cursor").count()) === 1);
 } catch (error) {
   console.error("FAIL", error.message);
   process.exitCode = 1;

@@ -1616,6 +1616,65 @@ function broadcastBoard(data) {
   }
 }
 
+// Live presence: cursor positions relayed over the same SSE stream. In-memory only, by tab id.
+const presenceByTab = new Map();
+
+function broadcastPresence(data) {
+  for (const client of liveClients) {
+    if (client.tab === data.tab) continue;
+    writeLiveEvent(client, "presence", data);
+  }
+}
+
+function dropPresence(tab) {
+  const known = presenceByTab.get(tab);
+  if (!known) return;
+  presenceByTab.delete(tab);
+  broadcastPresence({ tab, boardId: known.boardId, left: true });
+}
+
+async function handlePresence(request, response) {
+  const session = currentSession(request);
+  if (!session) {
+    response.writeHead(401, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    response.end(JSON.stringify({ error: "Sign in required" }));
+    return;
+  }
+  let body = {};
+  try {
+    body = JSON.parse((await readBody(request)) || "{}");
+  } catch {
+    response.writeHead(400, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: "Invalid presence payload" }));
+    return;
+  }
+  const tab = String(request.headers["x-khaoyu-tab"] || body.tab || "").slice(0, 80);
+  const boardId = String(body.boardId || "").slice(0, 80);
+  if (!tab || !boardId) {
+    response.writeHead(400, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: "tab and boardId required" }));
+    return;
+  }
+  if (body.left) {
+    presenceByTab.delete(tab);
+    broadcastPresence({ tab, boardId, left: true });
+  } else {
+    const x = Number(body.x);
+    const y = Number(body.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      response.writeHead(400, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: "finite x and y required" }));
+      return;
+    }
+    const color = /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5B6BD6";
+    const data = { tab, boardId, name: String(body.name || "Guest").slice(0, 40), color, x, y };
+    presenceByTab.set(tab, data);
+    broadcastPresence(data);
+  }
+  response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(JSON.stringify({ ok: true }));
+}
+
 function boardChangeFor(cmd, args, result) {
   if (cmd === "save_board") {
     return { boardId: String(args.id || ""), updatedAt: Number(result) || Date.now() };
@@ -1761,7 +1820,12 @@ const server = http.createServer(async (request, response) => {
       request.on("close", () => {
         clearInterval(heartbeat);
         liveClients.delete(client);
+        if (![...liveClients].some((other) => other.tab === client.tab)) dropPresence(client.tab);
       });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/api/presence") {
+      await handlePresence(request, response);
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/invoke") {
