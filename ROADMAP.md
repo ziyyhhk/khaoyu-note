@@ -56,6 +56,9 @@ to disk, and board files as a no-relay sharing alternative.
 0.46.0 note (2026-12-11): Godot-style Host LAN / Join / Disconnect panel — the host PC starts the
 relay from inside the app and friends join by address, with Sync now and safer offline catch-up.
 
+0.46.1 note (2026-12-11): the desktop security policy allows plain-HTTP LAN relay addresses, so
+Host LAN / Join work over local `http://192.168…` addresses.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
