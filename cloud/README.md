@@ -11,7 +11,19 @@ signs sessions out. For anything beyond friends-and-family use, put it behind yo
 
 Start command (everywhere): `node cloud/relay.mjs`
 
-### Render (free tier)
+### Hugging Face Spaces (free, no card)
+
+1. Sign up at huggingface.co with GitHub.
+2. New Space → SDK: **Docker** → template: Blank.
+3. In the Space files, upload `cloud/relay.mjs` (name it `relay.mjs` at the Space root) and
+   `cloud/Dockerfile` (name it `Dockerfile` at the Space root).
+4. Wait for the build to finish. Your relay URL looks like
+   `https://your-name-your-space.hf.space`.
+
+The free CPU Space sleeps after inactivity and wakes on the first visit. RAM is limited, which
+is plenty for presence and board snapshots for a few friends.
+
+### Render (free instance needs a payment method on file)
 
 1. Push this repo to GitHub (already done for your fork).
 2. render.com → New → Web Service → connect the repo.
