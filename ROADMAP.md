@@ -37,6 +37,8 @@ same board; the Share button copies a board link.
 running the web host — paste the relay address into Settings → Account, optionally sign in with
 Google, and share the board link.
 
+0.42.1 note (2026-12-11): web-host presence waits for sign-in before opening its event stream.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
