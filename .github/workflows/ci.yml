@@ -103,6 +103,9 @@ jobs:
       - name: Presence suite
         run: node tools/test-presence.mjs http://127.0.0.1:1430/
 
+      - name: Comment identity suite
+        run: node tools/test-comments-identity.mjs http://127.0.0.1:1430/
+
       - name: Live relay suite
         run: node tools/test-relay.mjs
 

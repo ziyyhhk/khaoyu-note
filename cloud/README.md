@@ -3,9 +3,8 @@
 A tiny zero-dependency Node server that lets friends edit the same board live from anywhere:
 presence cursors and board snapshots are relayed between everyone viewing the same board.
 
-It is in-memory only. Restarting it forgets boards (clients re-share on their next save) and
-signs sessions out. For anything beyond friends-and-family use, put it behind your own auth
-(RELAY_TOKEN or Google sign-in below).
+Board snapshots persist to disk (`RELAY_DATA_FILE`, default `cloud/relay-data.json`) and reload
+on startup, so a relay restart keeps shared boards. Presence and sessions stay in memory.
 
 ## Recommended: Tailscale (free, no server bills)
 
@@ -53,6 +52,7 @@ board, cursors included.
 | Var | Purpose |
 | --- | --- |
 | `PORT` | Port to listen on (hosts set this for you; default 8787) |
+| `RELAY_DATA_FILE` | Where board snapshots persist on disk (default `relay-data.json` next to the relay) |
 | `RELAY_TOKEN` | Shared secret. When set, clients must send it (Account page has no field for this yet — use Google sign-in or leave unset and rely on the unguessable board links) |
 | `GOOGLE_CLIENT_ID` | Enables "Sign in with Google" in the app |
 

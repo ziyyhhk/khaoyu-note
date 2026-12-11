@@ -53,6 +53,12 @@ await pageA.evaluate(() => {
 });
 await pageA.locator("#share-btn").click();
 await pageA.waitForTimeout(400);
+check(
+  "the share menu offers link, save-file and open-file actions",
+  (await pageA.locator(".mn-share-menu .mn-share-item").count()) === 3
+);
+await pageA.locator(".mn-share-item", { hasText: "Copy board link" }).click();
+await pageA.waitForTimeout(400);
 const copied = await pageA.evaluate(() => window.__copiedLink);
 const boardId = await pageA.evaluate(async () => (await import("/js/store.js")).state.board.id);
 check(

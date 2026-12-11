@@ -6,6 +6,50 @@ import { isTemporarilyDisabledType } from "./limits.js";
 export const uid = (prefix = "c") =>
   `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-3)}`;
 
+let cachedDeviceId = "";
+
+// Local author identity for comments. The profile is read straight from the stored settings
+// so this module stays decoupled from the settings UI, and the device id is kept in its own
+// key so it survives profile edits.
+export function localIdentity() {
+  let profile = {};
+  try {
+    const raw = globalThis.localStorage?.getItem("ky.settings");
+    profile = raw ? JSON.parse(raw)?.profile || {} : {};
+  } catch {
+    profile = {};
+  }
+  let id = "";
+  try {
+    id = String(globalThis.localStorage?.getItem("ky.deviceId") || "").trim();
+  } catch {
+    id = "";
+  }
+  if (!id) {
+    if (cachedDeviceId) {
+      id = cachedDeviceId;
+    } else {
+      try {
+        id = globalThis.crypto?.randomUUID?.() || "";
+      } catch {
+        id = "";
+      }
+      if (!id) id = `dev_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+      cachedDeviceId = id;
+      try {
+        globalThis.localStorage?.setItem("ky.deviceId", id);
+      } catch {
+        /* storage unavailable: the cached id still identifies this session */
+      }
+    }
+  } else {
+    cachedDeviceId = id;
+  }
+  const name = String(profile?.name || "").trim() || "You";
+  const color = /^#[0-9a-f]{6}$/i.test(String(profile?.color || "")) ? profile.color : "#7B4FB0";
+  return { id, name, color };
+}
+
 export const CARD_SIZES = {
   note: [260, 70],
   heading: [300, 70],

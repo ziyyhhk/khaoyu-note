@@ -11,6 +11,31 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-11
+
+Working together gets clearer and richer: the Account page explains live sync in plain steps
+with a connection test, comments carry each person's real profile (your comments are labeled
+"You", friends show their name, initials and color), the relay persists board snapshots to
+disk, and boards can also be shared as files.
+
+### Added
+
+- **Work-together settings**: Settings → Account now explains live sync in numbered plain steps,
+  with a **Test connection** button that reports whether your relay is reachable.
+- **Comment identity**: new comments are stamped with your profile name, color and a per-device
+  id. Your comments show "You" with your avatar; friends' comments show their name, initials
+  and color, in cards and in the comments panel. Older comments keep working.
+- **Share menu**: the Share button now offers Copy board link, **Save board file**, and
+  **Open board file…** — a file-based way to work together via chat, USB or a shared folder,
+  with no relay needed.
+- **Relay persistence**: board snapshots are written to disk (`RELAY_DATA_FILE`) and reload on
+  startup, so a relay restart no longer loses shared boards.
+
+### Changed
+
+- Remote cursors render cheaper: each person's cursor DOM is built once and only moved per
+  update, instead of rebuilding on every move.
+
 ## [0.44.0] - 2026-12-11
 
 Live sharing over Tailscale: run the relay on any PC in your tailnet with one script, and friends

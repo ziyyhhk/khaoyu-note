@@ -25,6 +25,8 @@ let lastSentAt = 0;
 let pendingTimer = 0;
 let pendingPoint = null;
 const remotes = new Map();
+let shareMenu = null;
+let shareMenuButton = null;
 
 function hashOf(text) {
   let hash = 0;
@@ -80,12 +82,6 @@ function safeColor(value) {
   return /^#[0-9a-f]{6}$/i.test(value || "") ? value : PALETTE[hashOf(String(value || "")) % PALETTE.length];
 }
 
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"]/g, (char) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]
-  );
-}
-
 function viewportRect() {
   return document.getElementById("viewport")?.getBoundingClientRect() || null;
 }
@@ -134,22 +130,46 @@ function upsertRemote(data) {
     return;
   }
   const color = safeColor(data.color);
+  const name = String(data.name || "Guest").slice(0, 40);
   let entry = remotes.get(id);
   if (!entry) {
     if (!layer) return;
     const el = document.createElement("div");
     el.className = "mn-remote-cursor";
     el.dataset.tab = id;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "18");
+    svg.setAttribute("height", "18");
+    svg.setAttribute("aria-hidden", "true");
+    const pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    pathEl.setAttribute("d", "M5 3 L19 12 L12 13.5 L15 21 L12.4 22 L9.7 14.9 L6 18.2 Z");
+    pathEl.setAttribute("fill", color);
+    pathEl.setAttribute("stroke", "#fff");
+    pathEl.setAttribute("stroke-width", "1.2");
+    svg.append(pathEl);
+    const nameEl = document.createElement("span");
+    nameEl.className = "mn-remote-cursor-name";
+    nameEl.style.background = color;
+    nameEl.textContent = name;
+    el.append(svg, nameEl);
     layer.append(el);
-    entry = { el, boardId: "", x: 0, y: 0, updatedAt: 0 };
+    entry = { el, boardId: "", x: 0, y: 0, updatedAt: 0, name, color, pathEl, nameEl };
     remotes.set(id, entry);
   }
   entry.boardId = String(data.boardId || "");
   entry.x = x;
   entry.y = y;
   entry.updatedAt = Date.now();
-  const name = String(data.name || "Guest").slice(0, 40);
-  entry.el.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 3 L19 12 L12 13.5 L15 21 L12.4 22 L9.7 14.9 L6 18.2 Z" fill="${color}" stroke="#fff" stroke-width="1.2"/></svg><span class="mn-remote-cursor-name" style="background:${color}">${escapeHtml(name)}</span>`;
+  if (entry.name !== name) {
+    entry.name = name;
+    entry.nameEl.textContent = name;
+  }
+  if (entry.color !== color) {
+    entry.color = color;
+    entry.pathEl.setAttribute("fill", color);
+    entry.nameEl.style.background = color;
+  }
   positionRemote(entry);
 }
 
@@ -386,6 +406,145 @@ function shareBoard() {
   }
 }
 
+function closeShareMenu() {
+  if (!shareMenu) return;
+  window.removeEventListener("keydown", onShareMenuKeyDown, true);
+  window.removeEventListener("pointerdown", onShareMenuPointerDown, true);
+  shareMenu.remove();
+  shareMenu = null;
+  if (shareMenuButton) {
+    shareMenuButton.setAttribute("aria-expanded", "false");
+    shareMenuButton = null;
+  }
+}
+
+function onShareMenuKeyDown(event) {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  const button = shareMenuButton;
+  closeShareMenu();
+  button?.focus();
+}
+
+function onShareMenuPointerDown(event) {
+  if (!shareMenu) return;
+  if (shareMenu.contains(event.target)) return;
+  if (shareMenuButton && shareMenuButton.contains(event.target)) return;
+  closeShareMenu();
+}
+
+function saveBoardFile() {
+  if (!state.board) return;
+  const title =
+    String(state.board.title || "board")
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
+      .trim() || "board";
+  const blob = new Blob([JSON.stringify(state.board)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${title}.json`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function pickBoardFile() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".json,application/json";
+  input.hidden = true;
+  document.body.append(input);
+  input.addEventListener("cancel", () => input.remove(), { once: true });
+  input.addEventListener(
+    "change",
+    async () => {
+      const file = input.files?.[0];
+      input.remove();
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (
+          !parsed ||
+          typeof parsed !== "object" ||
+          Array.isArray(parsed) ||
+          typeof parsed.id !== "string" ||
+          !parsed.id ||
+          !Array.isArray(parsed.cards)
+        ) {
+          throw new Error("invalid board file");
+        }
+        await bridge.saveBoard(parsed.id, text, null);
+        await refreshBoards();
+        window.dispatchEvent(new CustomEvent("mn:deep-link", { detail: { boardId: parsed.id } }));
+        window.dispatchEvent(new CustomEvent("mn:toast", { detail: { message: "Board file opened" } }));
+      } catch {
+        window.dispatchEvent(
+          new CustomEvent("mn:toast", { detail: { message: "That file is not a Khaoyu board file" } })
+        );
+      }
+    },
+    { once: true }
+  );
+  input.click();
+}
+
+function shareMenuItem(label, onPick) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = "mn-share-item";
+  item.setAttribute("role", "menuitem");
+  item.textContent = label;
+  item.addEventListener("click", onPick);
+  return item;
+}
+
+function openShareMenu(button) {
+  closeShareMenu();
+  const menu = document.createElement("div");
+  menu.className = "mn-share-menu";
+  menu.setAttribute("role", "menu");
+  const rect = button.getBoundingClientRect();
+  menu.style.position = "fixed";
+  menu.style.left = `${Math.max(8, Math.min(rect.right - 220, window.innerWidth - 230))}px`;
+  menu.append(
+    shareMenuItem("Copy board link", () => {
+      shareBoard();
+      closeShareMenu();
+    }),
+    shareMenuItem("Save board file", () => {
+      saveBoardFile();
+      closeShareMenu();
+    }),
+    shareMenuItem("Open board file…", () => {
+      closeShareMenu();
+      pickBoardFile();
+    })
+  );
+  document.body.append(menu);
+  // Open below the button when there is room, otherwise above it.
+  const menuHeight = menu.offsetHeight || 150;
+  if (rect.bottom + 8 + menuHeight <= window.innerHeight - 8) {
+    menu.style.top = `${rect.bottom + 8}px`;
+  } else {
+    menu.style.bottom = `${window.innerHeight - rect.top + 8}px`;
+  }
+  shareMenu = menu;
+  shareMenuButton = button;
+  button.setAttribute("aria-expanded", "true");
+  window.addEventListener("keydown", onShareMenuKeyDown, true);
+  window.addEventListener("pointerdown", onShareMenuPointerDown, true);
+  menu.querySelector("button")?.focus();
+}
+
+function toggleShareMenu(button) {
+  if (shareMenu) closeShareMenu();
+  else openShareMenu(button);
+}
+
 // The web host event stream needs a session; opening it signed-out earns a 401 and the browser
 // closes the stream for good, so connect only once auth has loaded with a signed-in user and
 // reconnect on sign-in.
@@ -484,7 +643,9 @@ export function initPresence() {
   const shareButton = document.getElementById("share-btn");
   if (shareButton) {
     shareButton.innerHTML = icon("share", 16);
-    shareButton.addEventListener("click", shareBoard);
+    shareButton.setAttribute("aria-haspopup", "menu");
+    shareButton.setAttribute("aria-expanded", "false");
+    shareButton.addEventListener("click", () => toggleShareMenu(shareButton));
   }
 
   relayConnect();

@@ -1,7 +1,9 @@
 // Integration test for the standalone live relay (cloud/relay.mjs): two clients join one board
 // room over SSE; presence and board snapshots posted by A reach B, and B can fetch the snapshot.
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,15 +24,36 @@ const port = await new Promise((resolve, reject) => {
   });
 });
 const base = `http://127.0.0.1:${port}`;
+const dataFile = path.join(os.tmpdir(), `khaoyu-relay-${process.pid}-${Date.now()}.json`);
 
-const server = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
-  cwd: root,
-  env: { ...process.env, PORT: String(port) },
-  stdio: ["ignore", "pipe", "pipe"],
-});
+let server = null;
 let serverLog = "";
-server.stdout.on("data", (chunk) => (serverLog += chunk.toString()));
-server.stderr.on("data", (chunk) => (serverLog += chunk.toString()));
+function startServer() {
+  server = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
+    cwd: root,
+    env: { ...process.env, PORT: String(port), RELAY_DATA_FILE: dataFile },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  server.stdout.on("data", (chunk) => (serverLog += chunk.toString()));
+  server.stderr.on("data", (chunk) => (serverLog += chunk.toString()));
+  return server;
+}
+
+async function stopServer() {
+  if (!server || server.exitCode !== null || server.signalCode !== null) return;
+  const current = server;
+  await new Promise((resolve) => {
+    const fallback = setTimeout(resolve, 3000);
+    fallback.unref?.();
+    current.once("exit", () => {
+      clearTimeout(fallback);
+      resolve();
+    });
+    current.kill();
+  });
+}
+
+startServer();
 
 async function waitForServer() {
   for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -171,13 +194,39 @@ try {
     "lobby board event"
   );
   check("lobby receives later board versions too", Boolean(lobbyBoard));
+
+  // Board snapshots persist across a relay restart (presence does not need to).
+  let persistedTitle = "";
+  for (let attempt = 0; attempt < 50 && persistedTitle !== "Relay Title 2"; attempt += 1) {
+    try {
+      const persisted = JSON.parse(fs.readFileSync(dataFile, "utf8"));
+      persistedTitle = String(persisted.boards?.["room-1"]?.data?.title || "");
+    } catch {}
+    if (persistedTitle !== "Relay Title 2") await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  clientB?.stop();
+  lobby?.stop();
+  clientB = undefined;
+  lobby = undefined;
+  await stopServer();
+  startServer();
+  await waitForServer();
+  const restoredResponse = await fetch(`${base}/board/room-1`);
+  const restored = restoredResponse.ok ? await restoredResponse.json() : {};
+  check(
+    "board snapshot persists across relay restart",
+    restoredResponse.ok && restored.data?.title === "Relay Title 2" && restored.updatedAt === 43000,
+    `status=${restoredResponse.status} title=${JSON.stringify(restored.data?.title || "")}`
+  );
 } catch (error) {
   check(`relay flow completed (${error.message})`, false);
 } finally {
   clientB?.stop();
   lobby?.stop();
-  server.kill();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await stopServer();
+  try {
+    fs.rmSync(dataFile, { force: true });
+  } catch {}
 }
 console.log(`\n${results.filter(Boolean).length}/${results.length} checks passed`);
 process.exit(results.every(Boolean) ? 0 : 1);

@@ -2,14 +2,21 @@
 // same network. Zero dependencies — deploy the folder's parent repo file anywhere Node runs
 // (Render, Fly.io, Railway free tiers all work: start command `node cloud/relay.mjs`).
 //
-// Env: PORT, RELAY_TOKEN (shared secret, optional), GOOGLE_CLIENT_ID (enables Gmail sign-in).
-// Sessions from Google sign-in are kept in memory; restart signs everyone out again.
+// Env: PORT, RELAY_TOKEN (shared secret, optional), GOOGLE_CLIENT_ID (enables Gmail sign-in),
+// RELAY_DATA_FILE (board snapshot file, defaults to relay-data.json beside this file).
+// Sessions from Google sign-in and presence are kept in memory; restart signs everyone out again.
 import http from "node:http";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PORT = Number(process.env.PORT || 8787);
 const RELAY_TOKEN = process.env.RELAY_TOKEN || "";
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
+const DATA_FILE =
+  process.env.RELAY_DATA_FILE || path.join(path.dirname(fileURLToPath(import.meta.url)), "relay-data.json");
+const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 
 const rooms = new Map(); // boardId -> { clients:Set, presence:Map, board:{updatedAt,data}|null }
 const lobbyClients = new Set(); // tabbed clients with no board room: they hear about every board
@@ -26,6 +33,66 @@ function roomFor(boardId) {
   room.lastSeen = Date.now();
   return room;
 }
+
+// Board snapshots persist to disk so a restart does not lose shared boards. Presence and
+// sessions stay in memory only. A missing or corrupt data file is ignored silently.
+function loadPersistedBoards() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    const boards = parsed?.boards;
+    if (!boards || typeof boards !== "object") return;
+    for (const [boardId, snapshot] of Object.entries(boards)) {
+      if (!snapshot || typeof snapshot !== "object" || !snapshot.data || typeof snapshot.data !== "object") continue;
+      roomFor(boardId).board = { updatedAt: Number(snapshot.updatedAt) || 0, data: snapshot.data };
+    }
+  } catch {}
+}
+
+let persistTimer = null;
+let persistSeq = 0;
+let largeSnapshotLogged = false;
+
+function schedulePersist() {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void persistBoards();
+  }, 800);
+  persistTimer.unref?.();
+}
+
+async function persistBoards() {
+  try {
+    const boards = {};
+    for (const [boardId, room] of rooms) {
+      if (!room.board) continue;
+      let serialized;
+      try {
+        serialized = JSON.stringify(room.board.data);
+      } catch {
+        continue;
+      }
+      if (serialized === undefined) continue;
+      if (Buffer.byteLength(serialized, "utf8") > MAX_SNAPSHOT_BYTES) {
+        if (!largeSnapshotLogged) {
+          largeSnapshotLogged = true;
+          console.error(`Skipping persisted board snapshot larger than 4 MB: ${boardId}`);
+        }
+        continue;
+      }
+      boards[boardId] = { updatedAt: room.board.updatedAt, data: room.board.data };
+    }
+    const payload = JSON.stringify({ boards });
+    await fs.promises.mkdir(path.dirname(DATA_FILE), { recursive: true });
+    const tmpFile = `${DATA_FILE}.tmp-${process.pid}-${++persistSeq}`;
+    await fs.promises.writeFile(tmpFile, payload, "utf8");
+    await fs.promises.rename(tmpFile, DATA_FILE);
+  } catch (error) {
+    console.error(`Failed to persist relay boards: ${error?.message || error}`);
+  }
+}
+
+loadPersistedBoards();
 
 function cors(response) {
   response.setHeader("Access-Control-Allow-Origin", "*");
@@ -247,6 +314,7 @@ const server = http.createServer(async (request, response) => {
       const room = roomFor(boardId);
       if (!room.board || updatedAt > room.board.updatedAt) {
         room.board = { updatedAt, data: body.data };
+        schedulePersist();
         broadcast(room, tab, "board", { boardId, updatedAt });
         broadcastLobby("board", { boardId, updatedAt }, tab);
       }
@@ -270,11 +338,12 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
-// Forget idle rooms so a long-running relay does not grow without bound.
+// Forget idle rooms so a long-running relay does not grow without bound. Rooms holding a
+// board snapshot are kept, so sweeping never drops a persisted board from memory.
 setInterval(() => {
   const now = Date.now();
   for (const [boardId, room] of rooms) {
-    if (!room.clients.size && now - room.lastSeen > 3600_000) rooms.delete(boardId);
+    if (!room.clients.size && !room.board && now - room.lastSeen > 3600_000) rooms.delete(boardId);
   }
 }, 600_000).unref?.();
 

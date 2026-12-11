@@ -23,6 +23,7 @@ import {
   columnChildren,
   getCard,
   layoutColumns,
+  localIdentity,
   MIN_SIZES,
   uid,
 } from "./model.js";
@@ -2304,7 +2305,15 @@ function onClick(event) {
         break;
       }
       card.messages = card.messages || [];
-      card.messages.push({ id: uid("m"), author: "You", text, ts: Date.now() });
+      const identity = localIdentity();
+      card.messages.push({
+        id: uid("m"),
+        author: identity.name,
+        authorColor: identity.color,
+        authorId: identity.id,
+        text,
+        ts: Date.now(),
+      });
       markDirty("save");
       refreshCard(card.id);
       syncAutoHeight(card);
