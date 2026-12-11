@@ -96,15 +96,19 @@ export const DOCUMENTATION_SECTIONS = [
         <li>There are no invitations, member roles, API tokens, passkeys or admin dashboard.</li>
       </ul>
       <h3>Sharing a board live</h3>
-      <p>The Share button copies a link to the current board. While the web host runs
-      (<code>npm run web</code>), anyone opening that link on your network lands on the same board:
-      edits appear live and each person's cursor shows their profile name and color. Friends on
-      this machine also see each other's cursors between windows. Nothing leaves your network.</p>
-      <p><strong>Tailscale option:</strong> Run the relay on any PC in your Tailscale network and
-      expose it with <code>tailscale serve --bg 8787</code>; friends join your tailnet and paste
-      the printed <code>https://…ts.net</code> address into Settings &gt; Account on their PCs.
-      The relay host can be a spare always-on machine, so live editing continues while you are
-      offline.</p>
+      <p>The Share button copies a link to the current board. Friends open that link in the
+      Khaoyu app, edits appear live, and each person's cursor shows their profile name and color.
+      Privacy note: nothing leaves your network except through the relay address you choose.</p>
+      <ul>
+        <li><strong>Host LAN (same Wi-Fi):</strong> on the host PC, click <strong>Host LAN</strong> in
+        Settings &gt; Account. Friends on the same Wi-Fi/LAN paste the shown address into Live sync
+        server URL and click Join. No Tailscale needed. Host LAN needs Node.js LTS installed on the host PC.</li>
+        <li><strong>Tailscale (friends anywhere):</strong> run the cloud/start-tailscale script
+        (start-tailscale.ps1 on Windows, start-tailscale.sh on macOS/Linux) on any always-on PC,
+        and everyone pastes the <code>https://…ts.net</code> address. Friends keep editing while you are offline.</li>
+        <li><strong>Board file:</strong> <strong>Share → Save board file</strong>, send the
+        <code>.json</code> file, and your friend uses <strong>Share → Open board file</strong>.</li>
+      </ul>
       <h3>No server account</h3>
       <p>Boards and settings work without an account, and there is no remote account to sign in to.
       Older databases may still contain unused account tables; the app does not use them for sync

@@ -2413,6 +2413,98 @@ check(
     (await page.locator(".mn-profile .mn-profile-avatar").first().innerText()).trim() === "TP",
   JSON.stringify(profileState)
 );
+// Live-sync panel: Host LAN / Join / Disconnect with a syncUrl address field and a status line.
+const syncDialog = page.locator(".mn-prefs-dialog");
+const syncHostButton = syncDialog.getByRole("button", { name: "Host LAN", exact: true });
+const syncJoinButton = syncDialog.getByRole("button", { name: "Join", exact: true });
+const syncDisconnectButton = syncDialog.getByRole("button", { name: "Disconnect", exact: true });
+const syncUrlInput = syncDialog.locator('input[name="syncUrl"]');
+const syncStatusEl = syncDialog.locator("[data-sync-status]");
+const syncCounts = {
+  host: await syncHostButton.count(),
+  join: await syncJoinButton.count(),
+  disconnect: await syncDisconnectButton.count(),
+  input: await syncUrlInput.count(),
+  status: await syncStatusEl.count(),
+};
+const syncInitialStatus = syncCounts.status ? (await syncStatusEl.first().innerText()).trim() : "";
+check(
+  "Account live-sync panel offers Host LAN, Join and Disconnect",
+  syncCounts.host === 1 &&
+    syncCounts.join === 1 &&
+    syncCounts.disconnect === 1 &&
+    syncCounts.input === 1 &&
+    syncCounts.status === 1,
+  `${JSON.stringify(syncCounts)} initial=${syncInitialStatus}`
+);
+let syncJoinStatus = "";
+if (syncCounts.input === 1 && syncCounts.join === 1) {
+  await syncUrlInput.fill("http://127.0.0.1:9");
+  await syncJoinButton.click();
+  await page
+    .waitForFunction(
+      () => document.querySelector("[data-sync-status]")?.textContent?.includes("Cannot reach"),
+      null,
+      { timeout: 5000 }
+    )
+    .catch(() => null);
+  syncJoinStatus = syncCounts.status ? (await syncStatusEl.first().innerText()).trim() : "";
+}
+check(
+  "Joining an unreachable live-sync address reports it cannot be reached",
+  syncJoinStatus.includes("Cannot reach"),
+  syncJoinStatus
+);
+const syncStatusBeforeHost = syncJoinStatus;
+let syncHostStatus = "";
+let syncHostState = null;
+if (syncCounts.host === 1) {
+  await syncHostButton.click();
+  await page
+    .waitForFunction(
+      (previous) => {
+        const el = document.querySelector("[data-sync-status]");
+        const text = el?.textContent?.trim() || "";
+        if (!text || text === previous) return false;
+        if (el?.dataset?.state === "err") return true;
+        return !/starting|checking|connecting|working/i.test(text);
+      },
+      syncStatusBeforeHost,
+      { timeout: 5000 }
+    )
+    .catch(() => null);
+  if (syncCounts.status) {
+    syncHostStatus = (await syncStatusEl.first().innerText()).trim();
+    syncHostState = await syncStatusEl.first().getAttribute("data-state");
+  }
+}
+check(
+  "Host LAN in browser preview reports an error instead of staying not connected",
+  Boolean(syncHostStatus) &&
+    syncHostStatus !== syncStatusBeforeHost &&
+    !syncHostStatus.includes("Not connected") &&
+    (syncHostState === "err" || /desktop|host|browser|node|relay|fail|error|cannot/i.test(syncHostStatus)),
+  `${syncHostState || ""} ${syncHostStatus}`
+);
+let syncDisconnectStatus = "";
+let syncUrlAfterDisconnect = null;
+if (syncCounts.disconnect === 1) {
+  await syncDisconnectButton.click();
+  await page
+    .waitForFunction(
+      () => document.querySelector("[data-sync-status]")?.textContent?.includes("Not connected"),
+      null,
+      { timeout: 5000 }
+    )
+    .catch(() => null);
+  if (syncCounts.status) syncDisconnectStatus = (await syncStatusEl.first().innerText()).trim();
+  if (syncCounts.input === 1) syncUrlAfterDisconnect = await syncUrlInput.first().inputValue();
+}
+check(
+  "Disconnect clears the live-sync address and resets the status",
+  syncUrlAfterDisconnect === "" && syncDisconnectStatus.includes("Not connected"),
+  `url=${JSON.stringify(syncUrlAfterDisconnect)} status=${syncDisconnectStatus}`
+);
 await page.locator(".mn-prefs-nav-item", { hasText: "Backup" }).click();
 await page.waitForTimeout(300);
 check(

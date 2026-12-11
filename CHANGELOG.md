@@ -11,6 +11,22 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-11
+
+Working together now feels like Godot Team Create: one panel with your profile name, an address
+bar, and **Host LAN / Join / Disconnect** buttons with a plain status pill. The host PC starts
+the relay from inside the app — friends on the same Wi-Fi just type the shown address and join.
+
+### Added
+
+- **Host / Join / Disconnect panel** in Settings → Account: Host LAN starts the bundled relay on
+  this PC (needs Node.js installed) and fills in your `http://<lan-ip>:8787` address; Join
+  accepts that address (or a Tailscale/public relay address), connects, and reports status in
+  plain words. Disconnect stops hosting and clears the address.
+- **Sync now** publishes the current board to the relay on demand; boards also publish when a
+  client reconnects, and a friend's change that arrives while you are typing applies right after
+  you finish instead of being dropped.
+
 ## [0.45.0] - 2026-12-11
 
 Working together gets clearer and richer: the Account page explains live sync in plain steps
