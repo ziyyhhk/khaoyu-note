@@ -16,6 +16,7 @@ let clientId = "";
 let layer = null;
 let channel = null;
 let relayEvents = null;
+let relayAuthMode = "unknown";
 let webEvents = null;
 let relayBoardId = "";
 let boardTimer = 0;
@@ -162,6 +163,7 @@ function transportSend(data) {
   }
   const relay = relayUrl();
   if (relay) {
+    if (relayAuthMode === "required" && !relayToken()) return;
     fetch(`${relay}/presence`, {
       method: "POST",
       headers: relayHeaders(),
@@ -241,6 +243,7 @@ function queueBoardSnapshot() {
     boardTimer = 0;
     const relay = relayUrl();
     if (!relay || !state.board || state.editing) return;
+    if (relayAuthMode === "required" && !relayToken()) return;
     fetch(`${relay}/board`, {
       method: "POST",
       headers: relayHeaders(),
@@ -276,7 +279,7 @@ async function onRelayBoard(event) {
   }
 }
 
-function relayConnect() {
+async function relayConnect() {
   const relay = relayUrl();
   const boardId = state.board?.id || "";
   if (relayEvents && relayBoardId === boardId && relayUrl()) {
@@ -291,6 +294,14 @@ function relayConnect() {
   relayEvents = null;
   relayBoardId = boardId;
   if (!relay || !boardId) return;
+  try {
+    const config = await (await fetch(`${relay}/config`)).json();
+    relayAuthMode = config.auth === "open" ? "open" : "required";
+  } catch {
+    relayAuthMode = "open";
+  }
+  if (relayAuthMode === "required" && !relayToken()) return;
+  if (state.board?.id !== boardId) return;
   try {
     const token = relayToken();
     const url = `${relay}/events?board=${encodeURIComponent(boardId)}&tab=${encodeURIComponent(clientId)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
@@ -344,11 +355,12 @@ function shareBoard() {
 }
 
 // The web host event stream needs a session; opening it signed-out earns a 401 and the browser
-// closes the stream for good, so connect only once auth allows and reconnect on sign-in.
+// closes the stream for good, so connect only once auth has loaded with a signed-in user and
+// reconnect on sign-in.
 function webPresenceReady() {
   if (!bridge.hasWeb) return false;
   const auth = authState();
-  return Boolean(auth.user) || !auth.requireLogin || Boolean(auth.guestAllowed);
+  return Boolean(auth.ready) && Boolean(auth.user);
 }
 
 function connectWebEvents() {

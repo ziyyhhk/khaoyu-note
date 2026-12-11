@@ -11,6 +11,14 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.42.2] - 2026-12-11
+
+### Fixes
+
+- Presence streams now wait for a loaded, signed-in session before connecting, instead of opening
+  during the pre-login defaults and earning a 401. Relay connects likewise skip when the relay
+  requires auth and no token is present.
+
 ## [0.42.1] - 2026-12-11
 
 ### Fixes

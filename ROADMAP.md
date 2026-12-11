@@ -39,6 +39,9 @@ Google, and share the board link.
 
 0.42.1 note (2026-12-11): web-host presence waits for sign-in before opening its event stream.
 
+0.42.2 note (2026-12-11): the sign-in wait now keys off loaded auth state with a user, so no 401s
+are earned during the pre-login defaults.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
