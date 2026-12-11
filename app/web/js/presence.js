@@ -3,6 +3,7 @@
 // BroadcastChannel covers windows on this machine (desktop/preview). Cursor positions are world
 // coordinates, throttled, and expire after a few seconds without an update.
 import * as bridge from "./bridge.js";
+import { authState, subscribeAuth } from "./auth.js";
 import { icon } from "./icons.js";
 import { notify, state, subscribe } from "./store.js";
 
@@ -15,6 +16,7 @@ let clientId = "";
 let layer = null;
 let channel = null;
 let relayEvents = null;
+let webEvents = null;
 let relayBoardId = "";
 let boardTimer = 0;
 let lastSentAt = 0;
@@ -168,7 +170,7 @@ function transportSend(data) {
     }).catch(() => {});
     return;
   }
-  if (bridge.hasWeb) {
+  if (bridge.hasWeb && webPresenceReady()) {
     fetch("/api/presence", {
       method: "POST",
       headers: {
@@ -341,6 +343,42 @@ function shareBoard() {
   }
 }
 
+// The web host event stream needs a session; opening it signed-out earns a 401 and the browser
+// closes the stream for good, so connect only once auth allows and reconnect on sign-in.
+function webPresenceReady() {
+  if (!bridge.hasWeb) return false;
+  const auth = authState();
+  return Boolean(auth.user) || !auth.requireLogin || Boolean(auth.guestAllowed);
+}
+
+function connectWebEvents() {
+  if (webEvents || !webPresenceReady()) return;
+  try {
+    webEvents = new EventSource(`/api/events?tab=${encodeURIComponent(clientId)}`);
+    webEvents.addEventListener("presence", (event) => {
+      try {
+        upsertRemote(JSON.parse(event.data));
+      } catch {
+        /* malformed presence payload */
+      }
+    });
+    webEvents.addEventListener("error", () => {
+      if (webEvents?.readyState === EventSource.CLOSED) webEvents = null;
+    });
+  } catch {
+    webEvents = null;
+  }
+}
+
+function closeWebEvents() {
+  try {
+    webEvents?.close();
+  } catch {
+    /* already closed */
+  }
+  webEvents = null;
+}
+
 export function initPresence() {
   if (layer) return;
   try {
@@ -367,18 +405,11 @@ export function initPresence() {
   }
 
   if (bridge.hasWeb) {
-    try {
-      const events = new EventSource(`/api/events?tab=${encodeURIComponent(clientId)}`);
-      events.addEventListener("presence", (event) => {
-        try {
-          upsertRemote(JSON.parse(event.data));
-        } catch {
-          /* malformed presence payload */
-        }
-      });
-    } catch {
-      /* SSE unavailable; BroadcastChannel still covers this machine */
-    }
+    connectWebEvents();
+    subscribeAuth(() => {
+      if (webPresenceReady()) connectWebEvents();
+      else closeWebEvents();
+    });
   }
 
   window.addEventListener("pointermove", onPointerMove, { passive: true });
