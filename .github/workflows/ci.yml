@@ -106,6 +106,9 @@ jobs:
       - name: Live relay suite
         run: node tools/test-relay.mjs
 
+      - name: Relay board sync suite
+        run: node tools/test-relay-sync.mjs http://127.0.0.1:1430/
+
       - name: Column layout suite
         run: node tools/test-column-layout.mjs http://127.0.0.1:1430/
 

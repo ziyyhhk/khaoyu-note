@@ -12,6 +12,7 @@ const RELAY_TOKEN = process.env.RELAY_TOKEN || "";
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 
 const rooms = new Map(); // boardId -> { clients:Set, presence:Map, board:{updatedAt,data}|null }
+const lobbyClients = new Set(); // tabbed clients with no board room: they hear about every board
 const sessions = new Map(); // token -> { email, name, picture }
 let googleCerts = null;
 let googleCertsAt = 0;
@@ -60,6 +61,13 @@ function broadcast(room, senderTab, event, data) {
   for (const client of room.clients) {
     if (client.tab === senderTab) continue;
     if (!writeEvent(client, event, data)) room.clients.delete(client);
+  }
+}
+
+function broadcastLobby(event, data, exceptTab) {
+  for (const client of lobbyClients) {
+    if (client.tab === exceptTab) continue;
+    if (!writeEvent(client, event, data)) lobbyClients.delete(client);
   }
 }
 
@@ -140,11 +148,10 @@ const server = http.createServer(async (request, response) => {
     if (request.method === "GET" && url.pathname === "/events") {
       const boardId = String(url.searchParams.get("board") || "");
       const tab = String(url.searchParams.get("tab") || "").slice(0, 80);
-      if (!boardId || !tab) {
-        sendJson(response, 400, { error: "board and tab required" });
+      if (!tab) {
+        sendJson(response, 400, { error: "tab required" });
         return;
       }
-      const room = roomFor(boardId);
       response.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
@@ -152,6 +159,25 @@ const server = http.createServer(async (request, response) => {
       });
       response.write("retry: 1500\n\n");
       const client = { response, tab };
+      if (!boardId) {
+        // Lobby: no board room yet, but hear about every board snapshot so a shared board can be
+        // downloaded on first open.
+        lobbyClients.add(client);
+        writeEvent(client, "ready", { tab });
+        for (const [roomId, room] of rooms) {
+          if (room.board) writeEvent(client, "board", { boardId: roomId, updatedAt: room.board.updatedAt });
+        }
+        const lobbyHeartbeat = setInterval(() => {
+          try { response.write(": heartbeat\n\n"); } catch { lobbyClients.delete(client); }
+        }, 20_000);
+        lobbyHeartbeat.unref?.();
+        request.on("close", () => {
+          clearInterval(lobbyHeartbeat);
+          lobbyClients.delete(client);
+        });
+        return;
+      }
+      const room = roomFor(boardId);
       room.clients.add(client);
       writeEvent(client, "ready", { tab });
       for (const data of room.presence.values()) writeEvent(client, "presence", data);
@@ -166,7 +192,9 @@ const server = http.createServer(async (request, response) => {
         const known = room.presence.get(tab);
         if (known && ![...room.clients].some((other) => other.tab === tab)) {
           room.presence.delete(tab);
-          broadcast(room, tab, "presence", { tab, boardId, left: true });
+          const leave = { tab, boardId, left: true };
+          broadcast(room, tab, "presence", leave);
+          broadcastLobby("presence", leave, tab);
         }
       });
       return;
@@ -182,7 +210,9 @@ const server = http.createServer(async (request, response) => {
       const room = roomFor(boardId);
       if (body.left) {
         room.presence.delete(tab);
-        broadcast(room, tab, "presence", { tab, boardId, left: true });
+        const leave = { tab, boardId, left: true };
+        broadcast(room, tab, "presence", leave);
+        broadcastLobby("presence", leave, tab);
       } else {
         const x = Number(body.x);
         const y = Number(body.y);
@@ -200,6 +230,7 @@ const server = http.createServer(async (request, response) => {
         };
         room.presence.set(tab, data);
         broadcast(room, tab, "presence", data);
+        broadcastLobby("presence", data, tab);
       }
       sendJson(response, 200, { ok: true });
       return;
@@ -217,6 +248,7 @@ const server = http.createServer(async (request, response) => {
       if (!room.board || updatedAt > room.board.updatedAt) {
         room.board = { updatedAt, data: body.data };
         broadcast(room, tab, "board", { boardId, updatedAt });
+        broadcastLobby("board", { boardId, updatedAt }, tab);
       }
       sendJson(response, 200, { ok: true });
       return;

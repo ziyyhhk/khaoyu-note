@@ -1,0 +1,130 @@
+// End-to-end shared-board bootstrap over the cloud relay: page A (one browser profile) creates a
+// board and publishes it; page B (a separate profile with no such board) opens the share link and
+// downloads it automatically. B then edits while A is "away", and A picks the change up live.
+import { spawn } from "node:child_process";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+
+const url = process.argv[2] || "http://127.0.0.1:1430/";
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const results = [];
+const errors = [];
+
+function check(name, condition, detail = "") {
+  results.push(Boolean(condition));
+  console.log(`${condition ? "PASS" : "FAIL"}  ${name}${detail ? "  ::  " + detail : ""}`);
+}
+
+const relayPort = await new Promise((resolve, reject) => {
+  const probe = net.createServer();
+  probe.once("error", reject);
+  probe.listen(0, "127.0.0.1", () => {
+    const chosen = probe.address().port;
+    probe.close(() => resolve(chosen));
+  });
+});
+const relayBase = `http://127.0.0.1:${relayPort}`;
+const relay = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
+  cwd: root,
+  env: { ...process.env, PORT: String(relayPort) },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let relayLog = "";
+relay.stdout.on("data", (chunk) => (relayLog += chunk.toString()));
+relay.stderr.on("data", (chunk) => (relayLog += chunk.toString()));
+
+async function waitForRelay() {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      const response = await fetch(`${relayBase}/health`);
+      if (response.ok) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`relay did not start:\n${relayLog}`);
+}
+
+const browser = await chromium.launch();
+try {
+  await waitForRelay();
+
+  const contextA = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await contextA.addInitScript((relayUrl) => {
+    try {
+      localStorage.setItem("ky.settings", JSON.stringify({ syncUrl: relayUrl }));
+    } catch {}
+  }, relayBase);
+  const pageA = await contextA.newPage();
+  pageA.on("pageerror", (error) => errors.push("A pageerror: " + error.message));
+  await pageA.goto(url, { waitUntil: "load" });
+  await pageA.waitForTimeout(1600);
+  await pageA.waitForFunction(async () => Boolean((await import("/js/store.js")).state.board), null, {
+    timeout: 10000,
+  });
+
+  const boardId = await pageA.evaluate(async () => {
+    const store = await import("/js/store.js");
+    const actions = await import("/js/actions.js");
+    const doc = await store.createBoard("Shared Board");
+    const note = actions.addCardAtCenter("note");
+    note.text = "From A offline";
+    store.markDirty("board");
+    await store.saveNow();
+    return doc.id;
+  });
+  check("page A created and published a board", Boolean(boardId), String(boardId));
+  await pageA.waitForTimeout(2500);
+
+  const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await contextB.addInitScript((relayUrl) => {
+    try {
+      localStorage.setItem("ky.settings", JSON.stringify({ syncUrl: relayUrl }));
+    } catch {}
+  }, relayBase);
+  const pageB = await contextB.newPage();
+  pageB.on("pageerror", (error) => errors.push("B pageerror: " + error.message));
+  await pageB.goto(`${url}?board=${boardId}`, { waitUntil: "load" });
+  await pageB.waitForTimeout(1600);
+  await pageB.waitForFunction(
+    async (id) => (await import("/js/store.js")).state.board?.id === id,
+    boardId,
+    { timeout: 15000 }
+  );
+  const fetched = await pageB.evaluate(async () => {
+    const store = await import("/js/store.js");
+    return {
+      title: store.state.board.title,
+      texts: store.state.board.cards.map((card) => card.text || "").filter(Boolean),
+    };
+  });
+  check(
+    "page B downloaded the shared board from the relay",
+    fetched.title === "Shared Board" && fetched.texts.some((text) => text.includes("From A offline")),
+    JSON.stringify(fetched)
+  );
+
+  await pageB.evaluate(async () => {
+    const store = await import("/js/store.js");
+    store.state.board.title = "Edited by B";
+    store.markDirty("board");
+    await store.saveNow();
+  });
+  await pageA.waitForFunction(
+    async () => (await import("/js/store.js")).state.board?.title === "Edited by B",
+    null,
+    { timeout: 10000 }
+  );
+  check("page A receives B's edit without a reload", true);
+} catch (error) {
+  check(`relay sync flow completed (${error.message})`, false);
+} finally {
+  await browser.close();
+  relay.kill();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
+check("no runtime errors", errors.length === 0, errors.join(" | ").slice(0, 200));
+console.log(`\n${results.filter(Boolean).length}/${results.length} checks passed`);
+process.exit(results.every(Boolean) ? 0 : 1);
