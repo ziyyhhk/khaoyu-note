@@ -43,11 +43,12 @@ async function waitForServer() {
   throw new Error(`relay did not start:\n${serverLog}`);
 }
 
-function collectEvents(tab) {
+function collectEvents(tab, board = "room-1") {
   const events = [];
   const controller = new AbortController();
   const done = (async () => {
-    const response = await fetch(`${base}/events?board=room-1&tab=${tab}`, {
+    const query = board ? `board=${board}&` : "";
+    const response = await fetch(`${base}/events?${query}tab=${tab}`, {
       signal: controller.signal,
     });
     if (!response.ok || !response.body) throw new Error(`events status ${response.status}`);
@@ -98,6 +99,7 @@ const post = (pathname, body, tab) =>
   });
 
 let clientB;
+let lobby;
 try {
   await waitForServer();
   check("health responds", true);
@@ -149,10 +151,31 @@ try {
 
   const googleResponse = await post("/auth/google", { idToken: "not-a-token" }, "tab-a");
   check("google sign-in fails cleanly when unconfigured", googleResponse.status >= 400);
+
+  lobby = collectEvents("tab-lobby", null);
+  await waitFor(lobby.events, (entry) => entry.event === "ready", "lobby ready event");
+  const replayed = await waitFor(
+    lobby.events,
+    (entry) => entry.event === "board" && entry.data.boardId === "room-1",
+    "lobby board replay"
+  );
+  check("lobby learns existing boards on connect", replayed.data.updatedAt === 42000);
+  await post(
+    "/board",
+    { tab: "tab-a", boardId: "room-1", updatedAt: 43000, data: { id: "room-1", title: "Relay Title 2", cards: [] } },
+    "tab-a"
+  );
+  const lobbyBoard = await waitFor(
+    lobby.events,
+    (entry) => entry.event === "board" && entry.data.updatedAt === 43000,
+    "lobby board event"
+  );
+  check("lobby receives later board versions too", Boolean(lobbyBoard));
 } catch (error) {
   check(`relay flow completed (${error.message})`, false);
 } finally {
   clientB?.stop();
+  lobby?.stop();
   server.kill();
   await new Promise((resolve) => setTimeout(resolve, 300));
 }

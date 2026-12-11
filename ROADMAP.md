@@ -42,6 +42,10 @@ Google, and share the board link.
 0.42.2 note (2026-12-11): the sign-in wait now keys off loaded auth state with a user, so no 401s
 are earned during the pre-login defaults.
 
+0.43.0 note (2026-12-11): shared boards bootstrap from the live relay on first open, friends keep
+editing while you're offline and changes sync back on your next visit, and Share copies an app
+deep link when a relay is configured.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is

@@ -11,6 +11,25 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-11
+
+Opening a shared board link now just works: the app downloads the board from your live relay
+automatically, edits made while you're offline sync back when you return, and the Share button
+copies an app link friends can open from anywhere the relay runs.
+
+### Added
+
+- **Shared-board bootstrap**: opening a `?board=` link (or the app deep link) for a board this
+  device has never seen downloads its latest snapshot from the relay, stores it locally, and
+  opens it. The relay also gained a lobby channel so apps learn about new shared boards.
+- **Offline-friendly live editing**: friends keep editing through the relay while you're away;
+  their changes apply on your next visit (never mid-edit), and yours publish on save.
+
+### Changed
+
+- The Share button copies a `khaoyunote://` app link when a relay is configured on desktop, so
+  friends with Khaoyu installed land directly on the shared board.
+
 ## [0.42.2] - 2026-12-11
 
 ### Fixes

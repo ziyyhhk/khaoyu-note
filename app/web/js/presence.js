@@ -5,7 +5,7 @@
 import * as bridge from "./bridge.js";
 import { authState, subscribeAuth } from "./auth.js";
 import { icon } from "./icons.js";
-import { notify, state, subscribe } from "./store.js";
+import { notify, refreshBoards, state, subscribe } from "./store.js";
 
 const PALETTE = ["#D64545", "#E08A00", "#2F8F46", "#2B6CB0", "#7B4FB0", "#0E7C7B", "#C2497A", "#5B6BD6"];
 const CURSOR_TTL_MS = 5000;
@@ -18,7 +18,8 @@ let channel = null;
 let relayEvents = null;
 let relayAuthMode = "unknown";
 let webEvents = null;
-let relayBoardId = "";
+let wantedBoardId = "";
+const bootstrapAttempted = new Set();
 let boardTimer = 0;
 let lastSentAt = 0;
 let pendingTimer = 0;
@@ -128,6 +129,10 @@ function upsertRemote(data) {
   const x = Number(data.x);
   const y = Number(data.y);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  if (data.boardId && state.board && data.boardId !== state.board.id) {
+    removeRemote(id);
+    return;
+  }
   const color = safeColor(data.color);
   let entry = remotes.get(id);
   if (!entry) {
@@ -262,7 +267,13 @@ async function onRelayBoard(event) {
   try {
     const data = JSON.parse(event.data);
     const relay = relayUrl();
-    if (!relay || !state.board || data.boardId !== state.board.id) return;
+    if (!relay || !data.boardId) return;
+    if (!state.board || data.boardId !== state.board.id) {
+      // A board this device does not have yet (or is not viewing): download it from the relay so
+      // a shared link works for friends on their own machines, then open it if it was wanted.
+      void bootstrapBoard(data.boardId);
+      return;
+    }
     if (state.editing) return;
     if (Number(data.updatedAt) <= (Number(state.board.updatedAt) || 0)) return;
     const response = await fetch(`${relay}/board/${encodeURIComponent(data.boardId)}`, {
@@ -279,21 +290,40 @@ async function onRelayBoard(event) {
   }
 }
 
+// Download a shared board snapshot into the local database. Runs once per board per session;
+// a failed fetch clears the attempt so a later event can retry.
+async function bootstrapBoard(boardId) {
+  const relay = relayUrl();
+  if (!relay || !boardId || bootstrapAttempted.has(boardId)) return;
+  bootstrapAttempted.add(boardId);
+  try {
+    const exists = (state.boards || []).some((entry) => entry.id === boardId);
+    if (!exists) {
+      const response = await fetch(`${relay}/board/${encodeURIComponent(boardId)}`, {
+        headers: relayHeaders(),
+      });
+      if (!response.ok) throw new Error("no snapshot");
+      const snapshot = await response.json();
+      if (!snapshot.data?.id) throw new Error("bad snapshot");
+      await bridge.saveBoard(snapshot.data.id, JSON.stringify(snapshot.data), null);
+      await refreshBoards();
+      window.dispatchEvent(
+        new CustomEvent("mn:toast", {
+          detail: { message: "Shared board downloaded from the live relay" },
+        })
+      );
+    }
+    if (boardId === wantedBoardId) {
+      window.dispatchEvent(new CustomEvent("mn:deep-link", { detail: { boardId } }));
+    }
+  } catch {
+    bootstrapAttempted.delete(boardId);
+  }
+}
+
 async function relayConnect() {
   const relay = relayUrl();
-  const boardId = state.board?.id || "";
-  if (relayEvents && relayBoardId === boardId && relayUrl()) {
-    // Already connected to this room; a token/url change is handled by the caller closing first.
-    return;
-  }
-  try {
-    relayEvents?.close();
-  } catch {
-    /* already closed */
-  }
-  relayEvents = null;
-  relayBoardId = boardId;
-  if (!relay || !boardId) return;
+  if (relayEvents || !relay) return;
   try {
     const config = await (await fetch(`${relay}/config`)).json();
     relayAuthMode = config.auth === "open" ? "open" : "required";
@@ -301,10 +331,10 @@ async function relayConnect() {
     relayAuthMode = "open";
   }
   if (relayAuthMode === "required" && !relayToken()) return;
-  if (state.board?.id !== boardId) return;
+  if (relayEvents || relayUrl() !== relay) return;
   try {
     const token = relayToken();
-    const url = `${relay}/events?board=${encodeURIComponent(boardId)}&tab=${encodeURIComponent(clientId)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+    const url = `${relay}/events?tab=${encodeURIComponent(clientId)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
     relayEvents = new EventSource(url);
     relayEvents.addEventListener("presence", (event) => {
       try {
@@ -326,7 +356,6 @@ function reconnectRelay() {
     /* already closed */
   }
   relayEvents = null;
-  relayBoardId = "";
   relayConnect();
 }
 
@@ -334,16 +363,19 @@ function shareBoard() {
   if (!state.board) return;
   const url = new URL(window.location.href);
   url.searchParams.set("board", state.board.id);
-  const text = url.toString();
+  const schemeLink = relayUrl() && !bridge.hasWeb;
+  const text = schemeLink ? `khaoyunote://open?board=${state.board.id}` : url.toString();
   const done = () =>
     window.dispatchEvent(
       new CustomEvent("mn:toast", {
         detail: {
-          message: relayUrl()
-            ? "Board link copied — friends can open it from anywhere while your relay runs"
-            : bridge.hasWeb
-              ? "Board link copied — anyone with the link can open this board while the web host runs"
-              : "Board link copied — friends need the web host (npm run web) or a live relay to open it",
+          message: schemeLink
+            ? "Board link copied — friends with Khaoyu installed open it anywhere the relay runs"
+            : relayUrl()
+              ? "Board link copied — friends can open it from anywhere while your relay runs"
+              : bridge.hasWeb
+                ? "Board link copied — anyone with the link can open this board while the web host runs"
+                : "Board link copied — friends need the web host (npm run web) or a live relay to open it",
         },
       })
     );
@@ -402,6 +434,20 @@ export function initPresence() {
     clientId = `tab-${Math.random().toString(36).slice(2)}`;
   }
 
+  try {
+    wantedBoardId = new URLSearchParams(window.location.search).get("board") || "";
+  } catch {
+    wantedBoardId = "";
+  }
+  // A shared link for a board this device has never seen: download it from the relay first,
+  // then the normal deep-link handler opens it.
+  window.addEventListener("mn:deep-link", (event) => {
+    const boardId = String(event.detail?.boardId || "");
+    if (!boardId) return;
+    wantedBoardId = boardId;
+    if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
+  });
+
   const viewport = document.getElementById("viewport");
   if (viewport) {
     layer = document.createElement("div");
@@ -430,7 +476,6 @@ export function initPresence() {
     if (kind === "view" || kind === "board" || kind === "geometry") {
       for (const entry of remotes.values()) positionRemote(entry);
     }
-    if (kind === "board" && state.board?.id !== relayBoardId) relayConnect();
     if (kind === "save") queueBoardSnapshot();
   });
   window.addEventListener("mn:settings-changed", reconnectRelay);
