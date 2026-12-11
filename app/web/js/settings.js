@@ -69,6 +69,7 @@ export const DEFAULT_SETTINGS = {
   bodyFont: "Plus Jakarta Sans",
   codeFont: "Space Mono",
   profile: { name: "", color: "#7B4FB0", avatar: "" },
+  syncUrl: "",
 };
 
 const PROFILE_COLORS = [
@@ -1347,6 +1348,61 @@ async function performAccountLogout(all = false) {
   window.location.reload();
 }
 
+async function signInWithGoogle(syncInput, showStatus) {
+  const relay = (syncInput?.value || settings.syncUrl || "").trim().replace(/\/+$/, "");
+  if (!relay) {
+    showStatus(t("account.googleNoRelay", "Set a live sync server URL first."), true);
+    return;
+  }
+  try {
+    const config = await (await fetch(`${relay}/config`)).json();
+    if (!config.googleClientId) {
+      showStatus(
+        t("account.googleNotConfigured", "This relay has no Google client ID configured."),
+        true
+      );
+      return;
+    }
+    if (!window.google?.accounts?.id) {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "https://accounts.google.com/gsi/client";
+        script.async = true;
+        script.onload = resolve;
+        script.onerror = () => reject(new Error("Google sign-in could not be loaded"));
+        document.head.append(script);
+      });
+    }
+    window.google.accounts.id.initialize({
+      client_id: config.googleClientId,
+      callback: async (response) => {
+        try {
+          const result = await fetch(`${relay}/auth/google`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ idToken: response.credential }),
+          });
+          const body = await result.json();
+          if (!result.ok || !body.token) throw new Error(body.error || "Sign-in failed");
+          localStorage.setItem("ky.relayToken", body.token);
+          if (body.profile?.name && !currentProfile().name) setProfile({ name: body.profile.name });
+          showStatus(
+            `${t("account.googleSignedIn", "Signed in")} ${
+              body.profile?.email ? `as ${body.profile.email}. ` : ""
+            }${t("account.liveConnected", "Live sync is connected.")}`
+          );
+          window.dispatchEvent(new CustomEvent("mn:settings-changed"));
+        } catch (error) {
+          showStatus(errorText(error, t("account.googleFailed", "Google sign-in failed.")), true);
+        }
+      },
+    });
+    window.google.accounts.id.prompt();
+  } catch (error) {
+    showStatus(errorText(error, t("account.googleFailed", "Google sign-in failed.")), true);
+  }
+}
+
 function renderLocalProfilePage(content) {
   content.append(heading(t("nav.account", "Account")));
   const profile = currentProfile();
@@ -1526,6 +1582,40 @@ function renderLocalProfilePage(content) {
   paintSwatches();
   colorRow.append(colorLabel, swatches);
   details.append(colorRow);
+
+  // ---------------------------------------------------------- live sync relay
+  const syncSection = document.createElement("div");
+  syncSection.className = "mn-profile-section";
+  const syncTitle = document.createElement("h3");
+  syncTitle.textContent = t("account.liveSync", "Live sync with friends");
+  const syncHint = document.createElement("p");
+  syncHint.className = "mn-prefs-note";
+  syncHint.textContent = t(
+    "account.liveSyncHint",
+    "Optional: paste the address of your Khaoyu live relay (cloud/relay.mjs deployed anywhere, for example https://your-relay.example.com). With it set, friends with the board link edit together from anywhere — no web host to run yourself."
+  );
+  const syncField = document.createElement("label");
+  syncField.className = "mn-profile-field";
+  const syncLabel = document.createElement("span");
+  syncLabel.textContent = t("account.syncServer", "Live sync server URL");
+  const syncInput = document.createElement("input");
+  syncInput.className = "ky-input";
+  syncInput.type = "url";
+  syncInput.name = "syncUrl";
+  syncInput.value = settings.syncUrl || "";
+  syncInput.placeholder = "https://your-relay.example.com";
+  syncInput.spellcheck = false;
+  syncField.append(syncLabel, syncInput);
+  const googleButton = document.createElement("button");
+  googleButton.type = "button";
+  googleButton.className = "mn-btn";
+  googleButton.textContent = t("account.googleSignIn", "Sign in with Google");
+  googleButton.addEventListener("click", () => void signInWithGoogle(syncInput, showStatus));
+  syncInput.addEventListener("change", () => {
+    setValue("syncUrl", syncInput.value.trim().replace(/\/+$/, ""), false);
+  });
+  syncSection.append(syncTitle, syncHint, syncField, googleButton);
+  details.append(syncSection);
 
   const page = document.createElement("div");
   page.className = "mn-profile";

@@ -33,6 +33,10 @@ plain text without a note card around it.
 boards can be shared live from the web host with labeled remote cursors for everyone viewing the
 same board; the Share button copies a board link.
 
+0.42.0 note (2026-12-11): the bundled cloud relay lets friends edit live from anywhere without
+running the web host — paste the relay address into Settings → Account, optionally sign in with
+Google, and share the board link.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
