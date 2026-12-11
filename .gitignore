@@ -62,3 +62,6 @@ dsh-bundle-note-studio-mcp/
 packaging/flatpak/appdir/
 packaging/flatpak/build/
 packaging/flatpak/repo/
+
+# Live relay runtime data (regenerated on startup)
+cloud/relay-data.json
