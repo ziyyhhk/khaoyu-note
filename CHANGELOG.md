@@ -11,6 +11,14 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-11
+
+### Fixes
+
+- Host LAN addresses (`http://192.168…:8787`) connect properly: the desktop security policy now
+  allows the app to reach plain-HTTP relay addresses on your local network, instead of refusing
+  them before the connection test even runs. Tailscale (HTTPS) addresses were unaffected.
+
 ## [0.46.0] - 2026-12-11
 
 Working together now feels like Godot Team Create: one panel with your profile name, an address
