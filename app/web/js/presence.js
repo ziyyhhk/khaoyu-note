@@ -20,6 +20,7 @@ let relayAuthMode = "unknown";
 let webEvents = null;
 let wantedBoardId = "";
 const bootstrapAttempted = new Set();
+let pendingRemote = null;
 let boardTimer = 0;
 let lastSentAt = 0;
 let pendingTimer = 0;
@@ -67,6 +68,14 @@ function relayHeaders(extra = {}) {
     ...(token ? { authorization: `Bearer ${token}` } : {}),
     ...extra,
   };
+}
+
+function dispatchPresenceStatus(detail) {
+  try {
+    window.dispatchEvent(new CustomEvent("mn:presence-status", { detail }));
+  } catch {
+    /* status listeners are optional */
+  }
 }
 
 function selfIdentity() {
@@ -261,26 +270,61 @@ function sendLeave() {
 
 // Board snapshots ride the relay too: sends are throttled, receives apply only when newer and
 // never while this window is mid-edit (the next local save then wins, by its newer timestamp).
+// A manual sync request passes allowWhileEditing so it publishes even mid-edit.
+function publishBoardSnapshot(options = {}) {
+  const allowWhileEditing = options === true || Boolean(options?.allowWhileEditing);
+  const relay = relayUrl();
+  if (!relay || !state.board) return false;
+  if (!allowWhileEditing && state.editing) return false;
+  if (relayAuthMode === "required" && !relayToken()) return false;
+  const boardId = state.board.id;
+  return fetch(`${relay}/board`, {
+    method: "POST",
+    headers: relayHeaders(),
+    body: JSON.stringify({
+      tab: clientId,
+      boardId,
+      updatedAt: Date.now(),
+      data: state.board,
+    }),
+    keepalive: true,
+  })
+    .then(() => {
+      try {
+        window.dispatchEvent(new CustomEvent("mn:presence-synced", { detail: { boardId } }));
+      } catch {
+        /* sync listeners are optional */
+      }
+    })
+    .catch(() => {});
+}
+
 function queueBoardSnapshot() {
   if (!relayUrl() || !state.board || state.editing) return;
   if (boardTimer) return;
   boardTimer = window.setTimeout(() => {
     boardTimer = 0;
-    const relay = relayUrl();
-    if (!relay || !state.board || state.editing) return;
-    if (relayAuthMode === "required" && !relayToken()) return;
-    fetch(`${relay}/board`, {
-      method: "POST",
-      headers: relayHeaders(),
-      body: JSON.stringify({
-        tab: clientId,
-        boardId: state.board.id,
-        updatedAt: Date.now(),
-        data: state.board,
-      }),
-      keepalive: true,
-    }).catch(() => {});
+    publishBoardSnapshot();
   }, 1500);
+}
+
+async function applyRelaySnapshot(boardId) {
+  const relay = relayUrl();
+  if (!relay || !boardId || !state.board || boardId !== state.board.id || state.editing) return false;
+  try {
+    const response = await fetch(`${relay}/board/${encodeURIComponent(boardId)}`, {
+      headers: relayHeaders(),
+    });
+    if (!response.ok) return false;
+    const snapshot = await response.json();
+    if (!snapshot.data || state.editing || !state.board || snapshot.data.id !== state.board.id) return false;
+    if (Number(snapshot.updatedAt) <= (Number(state.board.updatedAt) || 0)) return false;
+    state.board = snapshot.data;
+    notify("board");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function onRelayBoard(event) {
@@ -294,17 +338,19 @@ async function onRelayBoard(event) {
       void bootstrapBoard(data.boardId);
       return;
     }
-    if (state.editing) return;
+    if (state.editing) {
+      const updatedAt = Number(data.updatedAt) || 0;
+      if (
+        !pendingRemote ||
+        pendingRemote.boardId !== data.boardId ||
+        updatedAt >= (Number(pendingRemote.updatedAt) || 0)
+      ) {
+        pendingRemote = { boardId: data.boardId, updatedAt };
+      }
+      return;
+    }
     if (Number(data.updatedAt) <= (Number(state.board.updatedAt) || 0)) return;
-    const response = await fetch(`${relay}/board/${encodeURIComponent(data.boardId)}`, {
-      headers: relayHeaders(),
-    });
-    if (!response.ok) return;
-    const snapshot = await response.json();
-    if (!snapshot.data || state.editing || !state.board || snapshot.data.id !== state.board.id) return;
-    if (Number(snapshot.updatedAt) <= (Number(state.board.updatedAt) || 0)) return;
-    state.board = snapshot.data;
-    notify("board");
+    await applyRelaySnapshot(data.boardId);
   } catch {
     /* relay unreachable; local editing continues */
   }
@@ -356,6 +402,12 @@ async function relayConnect() {
     const token = relayToken();
     const url = `${relay}/events?tab=${encodeURIComponent(clientId)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
     relayEvents = new EventSource(url);
+    relayEvents.addEventListener("open", () => {
+      dispatchPresenceStatus({ mode: "relay", connected: true });
+    });
+    relayEvents.addEventListener("error", () => {
+      dispatchPresenceStatus({ mode: "relay", connected: false });
+    });
     relayEvents.addEventListener("presence", (event) => {
       try {
         upsertRemote(JSON.parse(event.data));
@@ -364,12 +416,14 @@ async function relayConnect() {
       }
     });
     relayEvents.addEventListener("board", onRelayBoard);
+    queueBoardSnapshot();
   } catch {
     relayEvents = null;
   }
 }
 
 function reconnectRelay() {
+  pendingRemote = null;
   try {
     relayEvents?.close();
   } catch {
@@ -558,6 +612,9 @@ function connectWebEvents() {
   if (webEvents || !webPresenceReady()) return;
   try {
     webEvents = new EventSource(`/api/events?tab=${encodeURIComponent(clientId)}`);
+    webEvents.addEventListener("open", () => {
+      dispatchPresenceStatus({ mode: "web", connected: true });
+    });
     webEvents.addEventListener("presence", (event) => {
       try {
         upsertRemote(JSON.parse(event.data));
@@ -566,6 +623,7 @@ function connectWebEvents() {
       }
     });
     webEvents.addEventListener("error", () => {
+      dispatchPresenceStatus({ mode: "web", connected: false });
       if (webEvents?.readyState === EventSource.CLOSED) webEvents = null;
     });
   } catch {
@@ -632,12 +690,41 @@ export function initPresence() {
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   window.addEventListener("beforeunload", sendLeave);
   subscribe((kind) => {
+    if (
+      (kind === "board" || kind === "geometry") &&
+      pendingRemote &&
+      (!state.board || pendingRemote.boardId !== state.board.id)
+    ) {
+      pendingRemote = null;
+    }
     if (kind === "view" || kind === "board" || kind === "geometry") {
       for (const entry of remotes.values()) positionRemote(entry);
     }
     if (kind === "save") queueBoardSnapshot();
+    if (
+      (kind === "board" || kind === "geometry") &&
+      pendingRemote &&
+      !state.editing &&
+      state.board &&
+      pendingRemote.boardId === state.board.id
+    ) {
+      const pending = pendingRemote;
+      pendingRemote = null;
+      const stillNewer =
+        !Number(pending.updatedAt) || Number(pending.updatedAt) > (Number(state.board.updatedAt) || 0);
+      if (stillNewer) {
+        void applyRelaySnapshot(pending.boardId).then((applied) => {
+          if (!applied && state.editing && state.board?.id === pending.boardId && !pendingRemote) {
+            pendingRemote = pending;
+          }
+        });
+      }
+    }
   });
   window.addEventListener("mn:settings-changed", reconnectRelay);
+  window.addEventListener("mn:relay-sync-now", () => {
+    publishBoardSnapshot({ allowWhileEditing: true });
+  });
   window.setInterval(pruneRemotes, 1000);
 
   const shareButton = document.getElementById("share-btn");

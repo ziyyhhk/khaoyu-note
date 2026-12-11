@@ -1591,13 +1591,13 @@ function renderLocalProfilePage(content) {
   const syncHint = document.createElement("p");
   syncHint.className = "mn-prefs-note";
   syncHint.textContent = t(
-    "account.liveSyncHint",
-    "Paste the relay address here. Your friends paste the same address in their app. Then open a board and click Share — you edit the same board live, and friends keep working here even when you are offline."
+    "account.liveSyncFastestHint",
+    "Fastest way: the host PC clicks Host LAN and tells friends the address. Everyone pastes that address in Live sync server URL below. Tailscale addresses and public relay addresses work the same way."
   );
   const syncField = document.createElement("label");
   syncField.className = "mn-profile-field";
   const syncLabel = document.createElement("span");
-  syncLabel.textContent = t("account.syncServerLabel", "Your live connection address");
+  syncLabel.textContent = t("account.syncServerUrlLabel", "Live sync server URL");
   const syncInput = document.createElement("input");
   syncInput.className = "ky-input";
   syncInput.type = "url";
@@ -1606,70 +1606,143 @@ function renderLocalProfilePage(content) {
   syncInput.placeholder = "https://your-pc.tailnet-xxxx.ts.net";
   syncInput.spellcheck = false;
   syncField.append(syncLabel, syncInput);
-  const syncSteps = document.createElement("ol");
-  syncSteps.className = "mn-prefs-note";
-  for (const [index, step] of [
-    "Relay PC: run cloud/start-tailscale.ps1 (prints your address).",
-    "Friends: install Tailscale, join your network, install Khaoyu.",
-    "Everyone pastes the same address above.",
-    "Open a board → Share → send the link.",
-  ].entries()) {
-    const item = document.createElement("li");
-    item.textContent = t(`account.syncStep${index + 1}`, step);
-    syncSteps.append(item);
-  }
   const syncStatus = document.createElement("p");
-  syncStatus.className = "mn-prefs-note";
+  syncStatus.className = "mn-sync-status";
   syncStatus.setAttribute("data-sync-status", "");
   syncStatus.setAttribute("role", "status");
-  const syncNotSetUpText = t(
-    "account.syncNotSetUp",
-    "Not set up yet — paste a relay address above."
+  const syncNotConnectedText = t("account.syncNotConnected", "Not connected");
+  const syncPressTestOrJoinText = t(
+    "account.syncPressTestOrJoin",
+    "Saved address — click Join to connect."
   );
-  const syncStatusConnectedText = t(
-    "account.syncConnected",
-    "Connected. Friends with the same address and your board link can edit with you."
-  );
-  const syncStatusUnreachableText = t(
+  const syncConnectedText = t("account.syncConnectedUpToDate", "Connected — up to date!");
+  const syncCannotReachText = t(
     "account.syncUnreachable",
-    "Cannot reach the relay. Check the address, and that the relay PC is on and start-tailscale was run."
+    "Cannot reach the relay. Check the address, and that the relay PC is on and running."
   );
-  syncStatus.textContent = syncInput.value.trim()
-    ? t("account.syncPressTest", "Press Test connection.")
-    : syncNotSetUpText;
-  const syncActions = document.createElement("div");
-  syncActions.className = "mn-prefs-row";
-  const testConnectionButton = document.createElement("button");
-  testConnectionButton.type = "button";
-  testConnectionButton.className = "mn-btn";
-  testConnectionButton.textContent = t("account.testConnection", "Test connection");
-  const testSyncConnection = async () => {
-    const syncUrl = syncInput.value.trim().replace(/\/+$/, "");
-    if (!syncUrl) {
-      syncStatus.textContent = syncNotSetUpText;
-      return;
+  const setSyncStatus = (text, stateValue = "") => {
+    syncStatus.textContent = text;
+    if (stateValue) syncStatus.dataset.state = stateValue;
+    else delete syncStatus.dataset.state;
+  };
+  setSyncStatus(syncInput.value.trim() ? syncPressTestOrJoinText : syncNotConnectedText);
+  function normalizeAddress(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return null;
+    let value = trimmed;
+    if (!value.startsWith("http://") && !value.startsWith("https://")) {
+      value = value.endsWith(".ts.net") ? `https://${value}` : `http://${value}`;
     }
+    try {
+      return new URL(value).origin;
+    } catch {
+      return value.replace(/\/+$/, "");
+    }
+  }
+  async function testConnection(origin) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 4000);
-    testConnectionButton.disabled = true;
-    syncStatus.textContent = t("account.syncChecking", "Checking the connection...");
     try {
-      const response = await fetch(`${syncUrl}/health`, { signal: controller.signal });
-      if (!response.ok) throw new Error("Relay health check failed");
-      if (syncInput.value.trim().replace(/\/+$/, "") === syncUrl) {
-        syncStatus.textContent = syncStatusConnectedText;
-      }
+      const response = await fetch(`${origin}/health`, { signal: controller.signal });
+      return response.ok;
     } catch {
-      if (syncInput.value.trim().replace(/\/+$/, "") === syncUrl) {
-        syncStatus.textContent = syncStatusUnreachableText;
-      }
+      return false;
     } finally {
       window.clearTimeout(timeout);
-      testConnectionButton.disabled = false;
     }
-  };
-  testConnectionButton.addEventListener("click", () => void testSyncConnection());
-  syncActions.append(testConnectionButton);
+  }
+  const syncActions = document.createElement("div");
+  syncActions.className = "mn-sync-actions";
+  const hostButton = document.createElement("button");
+  hostButton.type = "button";
+  hostButton.className = "mn-btn";
+  hostButton.setAttribute("data-sync-host", "");
+  hostButton.textContent = t("account.syncHostLan", "Host LAN");
+  const joinButton = document.createElement("button");
+  joinButton.type = "button";
+  joinButton.className = "mn-btn";
+  joinButton.setAttribute("data-sync-join", "");
+  joinButton.textContent = t("account.syncJoin", "Join");
+  const disconnectButton = document.createElement("button");
+  disconnectButton.type = "button";
+  disconnectButton.className = "mn-btn";
+  disconnectButton.setAttribute("data-sync-disconnect", "");
+  disconnectButton.textContent = t("account.syncDisconnect", "Disconnect");
+  const syncNowButton = document.createElement("button");
+  syncNowButton.type = "button";
+  syncNowButton.className = "mn-btn";
+  syncNowButton.setAttribute("data-sync-now", "");
+  syncNowButton.textContent = t("account.syncNow", "Sync now");
+  hostButton.addEventListener("click", async () => {
+    setSyncStatus(t("account.syncStartingRelay", "Starting relay on this PC…"));
+    try {
+      const bridge = await import("./bridge.js");
+      const address = await bridge.startHostRelay();
+      syncInput.value = address;
+      setValue("syncUrl", address, false);
+      const ok = await testConnection(address);
+      if (ok) {
+        setSyncStatus(
+          t(
+            "account.syncHosting",
+            "Hosting on this PC — friends: paste this address and Join."
+          ),
+          "ok"
+        );
+      } else {
+        setSyncStatus(syncCannotReachText, "err");
+      }
+    } catch (error) {
+      setSyncStatus(error?.message || String(error || ""), "err");
+    }
+  });
+  joinButton.addEventListener("click", async () => {
+    const origin = normalizeAddress(syncInput.value);
+    if (!origin) {
+      setSyncStatus(
+        t(
+          "account.syncTypeAddressFirst",
+          "Type an address first — your friend's Host LAN address or your Tailscale address."
+        ),
+        "err"
+      );
+      return;
+    }
+    syncInput.value = origin;
+    setValue("syncUrl", origin, false);
+    setSyncStatus(t("account.syncConnecting", "Connecting…"));
+    const ok = await testConnection(origin);
+    if (ok) setSyncStatus(syncConnectedText, "ok");
+    else setSyncStatus(syncCannotReachText, "err");
+  });
+  disconnectButton.addEventListener("click", async () => {
+    try {
+      const bridge = await import("./bridge.js");
+      await bridge.stopHostRelay();
+    } catch {
+      // Ignore errors when stopping the relay.
+    }
+    setValue("syncUrl", "", false);
+    syncInput.value = "";
+    setSyncStatus(syncNotConnectedText);
+  });
+  syncNowButton.addEventListener("click", () => {
+    window.dispatchEvent(new CustomEvent("mn:relay-sync-now"));
+    setSyncStatus(t("account.syncSyncing", "Syncing…"));
+    const relayUrl =
+      normalizeAddress(syncInput.value) || normalizeAddress(settings.syncUrl);
+    window.setTimeout(() => {
+      if (relayUrl) setSyncStatus(t("account.syncUpToDate", "Up to date!"), "ok");
+      else setSyncStatus(syncCannotReachText, "err");
+    }, 600);
+  });
+  syncActions.append(hostButton, joinButton, disconnectButton, syncNowButton);
+  const syncSteps = document.createElement("p");
+  syncSteps.className = "mn-prefs-note";
+  syncSteps.textContent = t(
+    "account.syncSteps",
+    "Host: one PC clicks Host LAN. Friends: type that address above and click Join. Then open a board → Share → send the link."
+  );
   const googleButton = document.createElement("button");
   googleButton.type = "button";
   googleButton.className = "mn-btn";
@@ -1677,21 +1750,32 @@ function renderLocalProfilePage(content) {
   googleButton.addEventListener("click", () => void signInWithGoogle(syncInput, showStatus));
   syncInput.addEventListener("change", () => {
     setValue("syncUrl", syncInput.value.trim().replace(/\/+$/, ""), false);
-    syncStatus.textContent = syncInput.value.trim()
-      ? t("account.syncPressTest", "Press Test connection.")
-      : syncNotSetUpText;
+    if (syncInput.value.trim()) {
+      setSyncStatus(t("account.syncPressTest", "Click Join to connect."));
+    } else {
+      setSyncStatus(syncNotConnectedText);
+    }
   });
   syncSection.append(
     syncTitle,
     syncHint,
     syncField,
-    syncSteps,
     syncStatus,
     syncActions,
+    syncSteps,
     googleButton
   );
   details.append(syncSection);
-  if (syncInput.value.trim()) void testSyncConnection();
+  if (String(settings.syncUrl || "").trim()) {
+    const origin = normalizeAddress(settings.syncUrl);
+    if (origin) {
+      void (async () => {
+        const ok = await testConnection(origin);
+        if (ok) setSyncStatus(syncConnectedText, "ok");
+        else setSyncStatus(syncCannotReachText, "err");
+      })();
+    }
+  }
 
   // ---------------------------------------------------------- Tailscale relay
   const tailscaleSection = document.createElement("div");

@@ -63,6 +63,22 @@ export async function prepareBoardImage(name, data, maxDimension = 1600) {
   return invoke("prepare_board_image", { name, data, maxDimension });
 }
 
+export async function startHostRelay() {
+  if (hasWeb) throw new Error("Hosting works in the desktop app. In the browser, run: npm run relay");
+  if (!hasTauri) throw new Error("Hosting works in the desktop app.");
+  return invoke("start_host_relay");
+}
+
+export async function stopHostRelay() {
+  if (!hasTauri || hasWeb) return null;
+  return invoke("stop_host_relay");
+}
+
+export async function localNetworkAddress() {
+  if (!hasTauri || hasWeb) return "";
+  return invoke("local_network_address");
+}
+
 export function assetUrl(value) {
   if (!value) return "";
   if (value.startsWith("data:") || /^https?:/i.test(value) || value.startsWith("blob:")) return value;

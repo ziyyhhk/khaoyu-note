@@ -5,8 +5,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State};
@@ -18,6 +19,9 @@ struct AppDb(Mutex<Connection>);
 
 // The signed-in local account for the current process. Cleared on logout.
 struct AuthState(Mutex<Option<auth::SessionUser>>);
+
+// The relay process started by Host LAN in this process, if any.
+struct RelayChild(Mutex<Option<std::process::Child>>);
 
 const MAX_ASSET_BYTES: u64 = 100 * 1024 * 1024;
 const CURRENT_SCHEMA_VERSION: i64 = 3;
@@ -32,6 +36,7 @@ const LEGACY_DB_FILE: &str = "khaoyunote.db";
 const BLOCKED_ASSET_EXTENSIONS: &[&str] = &[
     "exe", "msi", "bat", "cmd", "ps1", "scr", "com", "dll", "jar", "vbs", "js", "lnk",
 ];
+const RELAY_SOURCE: &str = include_str!("../../../cloud/relay.mjs");
 
 fn validate_asset_name(name: &str) -> Result<(), String> {
     let extension = Path::new(name)
@@ -2170,6 +2175,82 @@ fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+fn lan_ip() -> String {
+    let socket = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(socket) => socket,
+        Err(_) => return "127.0.0.1".to_string(),
+    };
+    if socket.connect("8.8.8.8:80").is_err() {
+        return "127.0.0.1".to_string();
+    }
+    match socket.local_addr() {
+        Ok(address) => address.ip().to_string(),
+        Err(_) => "127.0.0.1".to_string(),
+    }
+}
+
+#[tauri::command]
+fn local_network_address() -> String {
+    format!("http://{}:8787", lan_ip())
+}
+
+#[tauri::command]
+fn start_host_relay(app: tauri::AppHandle) -> Result<String, String> {
+    let relay = app.state::<RelayChild>();
+    let mut slot = relay.0.lock().map_err(|e| e.to_string())?;
+    if slot.is_some() {
+        return Ok(format!("http://{}:8787", lan_ip()));
+    }
+    let relay_path = root_dir(&app)?.join("relay.mjs");
+    let should_write = fs::read_to_string(&relay_path)
+        .map(|existing| existing != RELAY_SOURCE)
+        .unwrap_or(true);
+    if should_write {
+        fs::write(&relay_path, RELAY_SOURCE).map_err(|e| e.to_string())?;
+    }
+    let mut command = Command::new("node");
+    command
+        .arg(&relay_path)
+        .env("PORT", "8787")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("Node.js was not found on this PC. Install Node.js LTS from nodejs.org, then click Host LAN again — or run cloud/start-tailscale.ps1 from the repo instead.".into());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    std::thread::sleep(Duration::from_millis(400));
+    if TcpStream::connect(("127.0.0.1", 8787)).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("The relay did not start on port 8787. Another program may already use it — close it and try Host LAN again.".into());
+    }
+    *slot = Some(child);
+    Ok(format!("http://{}:8787", lan_ip()))
+}
+
+#[tauri::command]
+fn stop_host_relay(app: tauri::AppHandle) -> Result<(), String> {
+    let relay = app.state::<RelayChild>();
+    let child = {
+        let mut guard = relay.0.lock().map_err(|e| e.to_string())?;
+        guard.take()
+    };
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct ScreenCapture {
     width: u32,
@@ -3393,6 +3474,7 @@ pub fn run() {
             apply_linux_graphics_environment();
             app.manage(AppDb(Mutex::new(conn)));
             app.manage(AuthState(Mutex::new(None)));
+            app.manage(RelayChild(Mutex::new(None)));
             app.manage(PendingDeepLink(Mutex::new(None)));
 
             let mut builder = tauri::WebviewWindowBuilder::new(
@@ -3513,7 +3595,10 @@ pub fn run() {
             download_asset,
             get_setting,
             set_setting,
-            restart_app
+            restart_app,
+            start_host_relay,
+            stop_host_relay,
+            local_network_address
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
