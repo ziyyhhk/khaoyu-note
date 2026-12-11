@@ -1,7 +1,7 @@
 {
   "name": "khaoyu-note-web",
   "private": true,
-  "version": "0.43.0",
+  "version": "0.44.0",
   "type": "module",
   "description": "Local web host for Khaoyu Note, backed by the same SQLite database as the desktop app",
   "license": "AGPL-3.0-only",
@@ -18,6 +18,7 @@
   },
   "scripts": {
     "web": "node server.mjs",
+    "relay": "node cloud/relay.mjs",
     "web:status": "node -e \"fetch('http://127.0.0.1:1430/status').then(r=>r.text()).then(console.log)\"",
     "test:update": "node --no-warnings tools/test-update.mjs",
     "test:auto-backup": "node --no-warnings tools/test-auto-backup.mjs",
