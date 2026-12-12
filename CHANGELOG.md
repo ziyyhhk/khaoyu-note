@@ -11,6 +11,14 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.46.2] - 2026-12-11
+
+### Fixes
+
+- On the hosting PC, the connection test no longer reports “Cannot reach the relay” when Windows
+  Firewall blocks the LAN address but the relay is listening locally: it falls back to a loopback
+  check. Friends joining over the LAN or Tailscale are unaffected.
+
 ## [0.46.1] - 2026-12-11
 
 ### Fixes

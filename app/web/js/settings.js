@@ -1640,16 +1640,31 @@ function renderLocalProfilePage(content) {
     }
   }
   async function testConnection(origin) {
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 4000);
+    const tryOrigin = async (target) => {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 4000);
+      try {
+        const response = await fetch(`${target}/health`, { signal: controller.signal });
+        return response.ok;
+      } catch {
+        return false;
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    };
+    if (await tryOrigin(origin)) return true;
+    // On the hosting PC itself, Windows Firewall can block the LAN address while the relay is
+    // happily listening on loopback. Treat a loopback answer as connected for this PC.
     try {
-      const response = await fetch(`${origin}/health`, { signal: controller.signal });
-      return response.ok;
+      const parsed = new URL(origin);
+      const loopback = `${parsed.protocol}//127.0.0.1:${parsed.port || (parsed.protocol === "https:" ? "443" : "80")}`;
+      if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
+        return tryOrigin(loopback);
+      }
     } catch {
-      return false;
-    } finally {
-      window.clearTimeout(timeout);
+      /* not a URL origin */
     }
+    return false;
   }
   const syncActions = document.createElement("div");
   syncActions.className = "mn-sync-actions";
