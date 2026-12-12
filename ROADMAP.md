@@ -59,6 +59,9 @@ relay from inside the app and friends join by address, with Sync now and safer o
 0.46.1 note (2026-12-11): the desktop security policy allows plain-HTTP LAN relay addresses, so
 Host LAN / Join work over local `http://192.168…` addresses.
 
+0.46.2 note (2026-12-11): the host PC's connection test falls back to loopback, so a firewall
+blocking the LAN address no longer shows a false “cannot reach” on the hosting machine.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
