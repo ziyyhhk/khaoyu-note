@@ -20,6 +20,7 @@ let relayAuthMode = "unknown";
 let webEvents = null;
 let wantedBoardId = "";
 const bootstrapAttempted = new Set();
+const bootstrapNoRelayNotified = new Set();
 let pendingRemote = null;
 let boardTimer = 0;
 let lastSentAt = 0;
@@ -609,8 +610,22 @@ function bootstrapWantedBoard() {
 }
 
 async function bootstrapBoard(boardId) {
+  if (!boardId || bootstrapAttempted.has(boardId)) return;
   const relay = relayUrl();
-  if (!relay || !boardId || bootstrapAttempted.has(boardId)) return;
+  if (!relay) {
+    if (!bootstrapNoRelayNotified.has(boardId)) {
+      bootstrapNoRelayNotified.add(boardId);
+      window.dispatchEvent(
+        new CustomEvent("mn:toast", {
+          detail: {
+            message:
+              "Set your live sync address in Settings > Account, then open the link again.",
+          },
+        })
+      );
+    }
+    return;
+  }
   bootstrapAttempted.add(boardId);
   try {
     const exists = (state.boards || []).some((entry) => entry.id === boardId);
@@ -618,6 +633,16 @@ async function bootstrapBoard(boardId) {
       const response = await fetch(`${relay}/board/${encodeURIComponent(boardId)}`, {
         headers: relayHeaders(),
       });
+      if (response.status === 404) {
+        window.dispatchEvent(
+          new CustomEvent("mn:toast", {
+            detail: {
+              message:
+                "That board is not on the relay yet. Ask the host to open it and click Sync now, then open the link again.",
+            },
+          })
+        );
+      }
       if (!response.ok) throw new Error("no snapshot");
       const snapshot = await response.json();
       if (!snapshot.data?.id) throw new Error("bad snapshot");
@@ -925,6 +950,12 @@ export function initPresence() {
   // A shared link for a board this device has never seen: download it from the relay first,
   // then the normal deep-link handler opens it.
   window.addEventListener("mn:deep-link", (event) => {
+    const boardId = String(event.detail?.boardId || "");
+    if (!boardId) return;
+    wantedBoardId = boardId;
+    if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
+  });
+  window.addEventListener("mn:board-missing", (event) => {
     const boardId = String(event.detail?.boardId || "");
     if (!boardId) return;
     wantedBoardId = boardId;

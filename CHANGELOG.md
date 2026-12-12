@@ -11,6 +11,16 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-12
+
+### Fixes
+
+- Shared-board links now reliably download the board on first open, including OS deep links from
+  a cold start: a missing board triggers the relay download (with a clear message if no relay
+  address is set, or the host has not published yet) and then opens — so it appears in Workspace.
+- The Friends panel moved to the right side of the board, where the tool rail no longer covers
+  the chat input, and it starts collapsed so it never covers the canvas.
+
 ## [0.47.0] - 2026-12-12
 
 The Friends panel arrives: see exactly who is on the board right now, chat with them in place,

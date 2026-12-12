@@ -117,6 +117,62 @@ try {
     { timeout: 10000 }
   );
   check("page A receives B's edit without a reload", true);
+
+  // Third phase: a fresh profile opens the plain preview URL (no ?board= param) and receives a
+  // DOM deep-link event for A's board; presence must download it from the relay and open it.
+  const contextC = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await contextC.addInitScript((relayUrl) => {
+    try {
+      localStorage.setItem("ky.settings", JSON.stringify({ syncUrl: relayUrl }));
+    } catch {}
+  }, relayBase);
+  const pageC = await contextC.newPage();
+  pageC.on("pageerror", (error) => errors.push("C pageerror: " + error.message));
+  await pageC.goto(url, { waitUntil: "load" });
+  await pageC.waitForTimeout(1600);
+  await pageC.waitForFunction(async () => Boolean((await import("/js/store.js")).state.board), null, {
+    timeout: 10000,
+  });
+  await pageC.evaluate((boardId) => {
+    window.dispatchEvent(new CustomEvent("mn:deep-link", { detail: { boardId } }));
+  }, boardId);
+  // B's edit is the latest relay snapshot by now, so the downloaded title may be either
+  // "Shared Board" (pre-edit snapshot) or "Edited by B"; the id match proves the right board.
+  let deepLinkOk = false;
+  try {
+    await pageC.waitForFunction(
+      async (id) => {
+        const board = (await import("/js/store.js")).state.board;
+        return board?.id === id && (board.title === "Shared Board" || board.title === "Edited by B");
+      },
+      boardId,
+      { timeout: 12000 }
+    );
+    deepLinkOk = true;
+  } catch {
+    deepLinkOk = false;
+  }
+  const deepLinked = await pageC
+    .evaluate(async () => {
+      const store = await import("/js/store.js");
+      return {
+        id: store.state.board?.id || "",
+        title: store.state.board?.title || "",
+        texts: (store.state.board?.cards || []).map((card) => card.text || "").filter(Boolean),
+      };
+    })
+    .catch(() => ({ id: "", title: "", texts: [] }));
+  check(
+    "page C downloads and opens A's board from a DOM deep-link event without a URL param",
+    deepLinkOk && deepLinked.id === boardId,
+    JSON.stringify(deepLinked)
+  );
+  check(
+    "page C has the board card text from A",
+    deepLinked.texts.some((text) => text.includes("From A offline")),
+    JSON.stringify(deepLinked.texts)
+  );
+  await contextC.close().catch(() => {});
 } catch (error) {
   check(`relay sync flow completed (${error.message})`, false);
 } finally {

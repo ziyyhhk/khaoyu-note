@@ -32,7 +32,8 @@ export async function handleDeepLink(payload) {
     (entry) => entry.id === boardId && !entry.trashedAt && !entry.archivedAt
   );
   if (!board) {
-    toast("This deep link points to a board that is not in the local database.");
+    window.dispatchEvent(new CustomEvent("mn:board-missing", { detail: { boardId } }));
+    toast("Opening shared board…");
     return;
   }
   if (state.board?.id !== boardId) await openBoard(boardId);

@@ -65,6 +65,10 @@ blocking the LAN address no longer shows a false “cannot reach” on the hosti
 0.47.0 note (2026-12-12): a left-side Friends panel shows who's on the board and carries chat
 over relay/web host/windows; OS deep links reliably download shared boards on first open.
 
+0.47.1 note (2026-12-12): OS deep links (including cold start) actually trigger the relay
+download now, with clear toasts for the two failure cases; the Friends panel sits on the right,
+collapsed, clear of the tool rail.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
