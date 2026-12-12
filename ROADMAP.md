@@ -76,6 +76,10 @@ panel row follows profile changes instantly.
 0.47.3 note (2026-12-12): Join triggers the waiting download immediately, without depending on
 stream-open timing.
 
+0.47.4 note (2026-12-12): heartbeats keep friends listed without fake cursor freshness, avatars
+travel with presence, and board deletions propagate through the relay so deleted boards stay
+deleted.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is

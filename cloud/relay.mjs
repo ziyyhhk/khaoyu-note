@@ -309,11 +309,16 @@ const server = http.createServer(async (request, response) => {
           sendJson(response, 400, { error: "finite x and y required" });
           return;
         }
+        const avatar =
+          typeof body.avatar === "string" && body.avatar.startsWith("data:image/") && body.avatar.length <= 20000
+            ? body.avatar
+            : "";
         const data = {
           tab,
           boardId,
           name: String(body.name || "Guest").slice(0, 40),
           color: /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5B6BD6",
+          avatar,
           x,
           y,
         };
@@ -340,6 +345,23 @@ const server = http.createServer(async (request, response) => {
         broadcast(room, tab, "board", { boardId, updatedAt });
         broadcastLobby("board", { boardId, updatedAt }, tab);
       }
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/board-delete") {
+      const body = JSON.parse((await readBody(request)) || "{}");
+      const tab = String(request.headers["x-khaoyu-tab"] || body.tab || "").slice(0, 80);
+      const boardId = String(body.boardId || "").slice(0, 80);
+      if (!boardId) {
+        sendJson(response, 400, { error: "boardId required" });
+        return;
+      }
+      const room = rooms.get(boardId);
+      if (room) room.board = null;
+      schedulePersist();
+      const removed = { boardId, removed: true };
+      if (room) broadcast(room, tab, "board", removed);
+      broadcastLobby("board", removed, tab);
       sendJson(response, 200, { ok: true });
       return;
     }

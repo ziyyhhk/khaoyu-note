@@ -355,6 +355,146 @@ check(
   String(copied)
 );
 
+// Idle retention: B announces itself on A, then B's mouse stays still. Heartbeats must keep
+// B in A's members list (~30s retention) while B's cursor on A hides after ~6s idle.
+await ensurePresencePanelOpen(pageA);
+await pageB.mouse.move(560, 380, { steps: 8 });
+await pageA.waitForTimeout(800);
+const baselineMembersA = await presenceMembersInfo(pageA);
+const baselineRemoteCursor = await pageA
+  .evaluate(() => {
+    const el = document.querySelector(".mn-remote-cursor");
+    const nameEl = el?.querySelector(".mn-remote-cursor-name");
+    return { exists: Boolean(el), name: (nameEl?.textContent || "").trim() };
+  })
+  .catch(() => ({ exists: false, name: "" }));
+const remoteMemberLabel =
+  baselineRemoteCursor.name ||
+  baselineMembersA.text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.includes("You") && !line.includes("Renamed Person"))[0] ||
+  "Guest";
+// From here until the idle assertions: do not move page B's mouse (or click on B), or the
+// idle window resets.
+await pageA.waitForTimeout(7000);
+let idleRetentionPollOk = false;
+try {
+  await pageA.waitForFunction(
+    (label) => {
+      const el = document.querySelector("[data-presence-members]");
+      if (!el) return false;
+      const text = el.innerText || el.textContent || "";
+      const nested = el.firstElementChild?.children?.length || 0;
+      const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+      return text.includes(label) && (el.children.length >= 2 || nested >= 2 || lines.length >= 2);
+    },
+    remoteMemberLabel,
+    { timeout: 3000 }
+  );
+  idleRetentionPollOk = true;
+} catch {
+  idleRetentionPollOk = false;
+}
+const idleMembersA = await presenceMembersInfo(pageA);
+check(
+  "page A still lists page B as a member while B's mouse is idle",
+  idleMembersA.text.includes(remoteMemberLabel) &&
+    (idleMembersA.children >= 2 || idleMembersA.lines >= 2),
+  `poll=${idleRetentionPollOk} label=${remoteMemberLabel} :: before=${baselineMembersA.text.slice(0, 120)} :: after=${idleMembersA.text.slice(0, 120)}`
+);
+try {
+  await pageA.waitForFunction(
+    () => {
+      const el = document.querySelector(".mn-remote-cursor");
+      if (!el) return true;
+      const style = getComputedStyle(el);
+      return (
+        el.hidden === true ||
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.opacity === "0"
+      );
+    },
+    null,
+    { timeout: 3000 }
+  );
+} catch {}
+const idleCursorOnA = await pageA
+  .evaluate(() => {
+    const el = document.querySelector(".mn-remote-cursor");
+    if (!el) return { exists: false, hidden: true, visible: false };
+    const style = getComputedStyle(el);
+    const visible =
+      el.hidden !== true &&
+      style.display !== "none" &&
+      style.visibility !== "hidden" &&
+      style.opacity !== "0";
+    return { exists: true, hidden: !visible, visible };
+  })
+  .catch(() => ({ exists: false, hidden: false, visible: false }));
+check(
+  "page B's cursor on page A is hidden while B is idle",
+  idleCursorOnA.hidden === true && idleCursorOnA.visible === false,
+  `exists=${idleCursorOnA.exists} hidden=${idleCursorOnA.hidden} visible=${idleCursorOnA.visible}`
+);
+
+// Avatar in the member row: B advertises an avatar data URL and A's row for B must render it
+// as an <img> (B's own self row switching is not enough — the remote row on A is asserted).
+await ensurePresencePanelOpen(pageA);
+await pageB.evaluate(() => {
+  let settings = {};
+  try {
+    settings = JSON.parse(localStorage.getItem("ky.settings") || "{}") || {};
+  } catch {}
+  settings.profile = {
+    ...(settings.profile || {}),
+    avatar: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==",
+  };
+  localStorage.setItem("ky.settings", JSON.stringify(settings));
+  window.dispatchEvent(new CustomEvent("mn:settings-changed"));
+});
+await pageB.waitForTimeout(1200);
+// Cover announcement paths that only re-send the profile on the next cursor/heartbeat tick:
+// one B mouse move forces a fresh presence payload carrying the avatar.
+await pageB.mouse.move(560, 380, { steps: 8 });
+await pageA.waitForTimeout(800);
+try {
+  await pageA.waitForFunction(
+    () => {
+      const el = document.querySelector("[data-presence-members]");
+      if (!el) return false;
+      const rows = [...el.querySelectorAll(".mn-presence-member")];
+      const remoteRows = rows.filter((row) => !row.classList.contains("is-self"));
+      const candidates = remoteRows.length ? remoteRows : [...el.children];
+      return candidates.some((row) => row.querySelector("img"));
+    },
+    null,
+    { timeout: 3000 }
+  );
+} catch {}
+const avatarRowOnA = await pageA
+  .evaluate(() => {
+    const el = document.querySelector("[data-presence-members]");
+    if (!el) return { hasImg: false, src: "", rowText: "" };
+    const rows = [...el.querySelectorAll(".mn-presence-member")];
+    const remoteRows = rows.filter((row) => !row.classList.contains("is-self"));
+    const candidates = remoteRows.length ? remoteRows : [...el.children];
+    const row = candidates.find((candidate) => candidate.querySelector("img")) || candidates[0] || null;
+    const img = row?.querySelector("img") || null;
+    return {
+      hasImg: Boolean(img),
+      src: (img ? String(img.getAttribute("src") || img.src || "") : "").slice(0, 80),
+      rowText: (row?.textContent || "").trim().slice(0, 80),
+    };
+  })
+  .catch(() => ({ hasImg: false, src: "", rowText: "" }));
+check(
+  "page A's member row for page B shows B's avatar image",
+  avatarRowOnA.hasImg,
+  `row=${avatarRowOnA.rowText} :: src=${avatarRowOnA.src}`
+);
+
 check("no runtime errors", errors.length === 0, errors.join(" | ").slice(0, 200));
 
 await browser.close();

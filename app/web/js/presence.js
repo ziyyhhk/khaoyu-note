@@ -5,12 +5,15 @@
 import * as bridge from "./bridge.js";
 import { authState, subscribeAuth } from "./auth.js";
 import { icon } from "./icons.js";
-import { notify, refreshBoards, state, subscribe } from "./store.js";
+import { firstOpenableBoard, notify, openBoard, refreshBoards, state, subscribe } from "./store.js";
 
 const PALETTE = ["#D64545", "#E08A00", "#2F8F46", "#2B6CB0", "#7B4FB0", "#0E7C7B", "#C2497A", "#5B6BD6"];
-const CURSOR_TTL_MS = 5000;
+const CURSOR_TTL_MS = 6000;
+const MEMBER_TTL_MS = 30000;
+const HEARTBEAT_MS = 2000;
 const SEND_INTERVAL_MS = 50;
 const CHANNEL_NAME = "khaoyu-presence";
+const SHARED_BOARDS_KEY = "ky.sharedBoards";
 
 let clientId = "";
 let layer = null;
@@ -29,6 +32,9 @@ let boardTimer = 0;
 let lastSentAt = 0;
 let pendingTimer = 0;
 let pendingPoint = null;
+let lastSentPoint = null;
+let selfAvatarData = "";
+let knownBoardIds = new Set();
 const remotes = new Map();
 let shareMenu = null;
 let shareMenuButton = null;
@@ -84,6 +90,40 @@ function relayHeaders(extra = {}) {
   };
 }
 
+function loadSharedBoards() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SHARED_BOARDS_KEY) || "[]");
+    return new Set(Array.isArray(parsed) ? parsed.filter(Boolean).map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSharedBoards(shared) {
+  try {
+    localStorage.setItem(SHARED_BOARDS_KEY, JSON.stringify([...shared]));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function isSharedBoard(boardId) {
+  return Boolean(boardId) && loadSharedBoards().has(String(boardId));
+}
+
+function addSharedBoard(boardId) {
+  if (!boardId) return;
+  const shared = loadSharedBoards();
+  shared.add(String(boardId));
+  saveSharedBoards(shared);
+}
+
+function removeSharedBoard(boardId) {
+  if (!boardId) return;
+  const shared = loadSharedBoards();
+  if (shared.delete(String(boardId))) saveSharedBoards(shared);
+}
+
 function dispatchPresenceStatus(detail) {
   try {
     window.dispatchEvent(new CustomEvent("mn:presence-status", { detail }));
@@ -100,6 +140,54 @@ function selfIdentity() {
     : PALETTE[hashOf(clientId) % PALETTE.length];
   const avatar = String(profile.avatar || "");
   return { name, color, avatar };
+}
+
+function validAvatarData(value) {
+  return typeof value === "string" && value.startsWith("data:image/") && value.length <= 20000
+    ? value
+    : "";
+}
+
+async function refreshSelfAvatar() {
+  const raw = String(localProfile().avatar || "");
+  if (!raw) {
+    selfAvatarData = "";
+    return selfAvatarData;
+  }
+  selfAvatarData = "";
+  try {
+    const url = bridge.assetUrl(raw);
+    if (!url) return selfAvatarData;
+    const response = await fetch(url);
+    if (!response.ok) return selfAvatarData;
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("avatar image failed to load"));
+        image.src = objectUrl;
+      });
+      const width = img.naturalWidth || img.width || 0;
+      const height = img.naturalHeight || img.height || 0;
+      if (!width || !height) return selfAvatarData;
+      const scale = Math.min(1, 48 / width, 48 / height);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return selfAvatarData;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+      if (dataUrl.length <= 20000) selfAvatarData = dataUrl;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch {
+    selfAvatarData = "";
+  }
+  return selfAvatarData;
 }
 
 function safeColor(value) {
@@ -134,7 +222,12 @@ function worldOfClient(clientX, clientY) {
 
 function positionRemote(entry) {
   const { el, boardId } = entry;
-  if (!state.board || boardId !== state.board.id) {
+  if (
+    !state.board ||
+    boardId !== state.board.id ||
+    !entry.cursorAt ||
+    Date.now() - entry.cursorAt > CURSOR_TTL_MS
+  ) {
     el.hidden = true;
     return;
   }
@@ -161,12 +254,15 @@ function upsertRemote(data) {
   }
   const x = Number(data.x);
   const y = Number(data.y);
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-  // Keep the entry even when the remote is on another board: the member list shows everyone,
-  // while positionRemote hides their cursor until both sides view the same board.
-  const color = safeColor(data.color);
-  const name = String(data.name || "Guest").slice(0, 40);
+  const hasCoords =
+    data.x != null && data.y != null && Number.isFinite(x) && Number.isFinite(y);
+  // Profile-only payloads carry no finite coordinates: they still create/update the member
+  // entry below without touching its cursor position. Keep the entry even when the remote
+  // is on another board: the member list shows everyone, while positionRemote hides their
+  // cursor until both sides view the same board.
   let entry = remotes.get(id);
+  const color = data.color ? safeColor(data.color) : entry?.color || safeColor(data.color);
+  const name = data.name ? String(data.name).slice(0, 40) : entry?.name || "Guest";
   if (!entry) {
     if (!layer) return;
     const el = document.createElement("div");
@@ -188,14 +284,31 @@ function upsertRemote(data) {
     nameEl.style.background = color;
     nameEl.textContent = name;
     el.append(svg, nameEl);
+    el.hidden = true;
     layer.append(el);
-    entry = { el, boardId: "", x: 0, y: 0, updatedAt: 0, name, color, pathEl, nameEl };
+    entry = {
+      el,
+      boardId: "",
+      x: 0,
+      y: 0,
+      updatedAt: 0,
+      cursorAt: 0,
+      avatar: "",
+      name,
+      color,
+      pathEl,
+      nameEl,
+    };
     remotes.set(id, entry);
   }
-  entry.boardId = String(data.boardId || "");
-  entry.x = x;
-  entry.y = y;
+  if ("boardId" in data) entry.boardId = String(data.boardId || "");
+  if (hasCoords && !data.heartbeat) {
+    entry.x = x;
+    entry.y = y;
+    entry.cursorAt = Date.now();
+  }
   entry.updatedAt = Date.now();
+  if ("avatar" in data || data.profileOnly) entry.avatar = validAvatarData(data.avatar);
   if (entry.name !== name) {
     entry.name = name;
     entry.nameEl.textContent = name;
@@ -212,20 +325,32 @@ function upsertRemote(data) {
 function pruneRemotes() {
   const now = Date.now();
   for (const [id, entry] of remotes) {
-    if (now - entry.updatedAt > CURSOR_TTL_MS) removeRemote(id);
+    if (now - entry.updatedAt > MEMBER_TTL_MS) removeRemote(id);
   }
+  for (const entry of remotes.values()) positionRemote(entry);
   renderMembers();
 }
 
-function makeMemberRow(id, name, color, isSelf, avatarPath = "") {
+function cursorIsStale(entry) {
+  return !entry?.cursorAt || Date.now() - entry.cursorAt > CURSOR_TTL_MS;
+}
+
+function makeMemberRow(id, name, color, isSelf, avatarValue = "", isIdle = false) {
   const row = document.createElement("div");
-  row.className = isSelf ? "mn-presence-member is-self" : "mn-presence-member";
+  row.className = isSelf
+    ? `mn-presence-member is-self${isIdle ? " is-idle" : ""}`
+    : `mn-presence-member${isIdle ? " is-idle" : ""}`;
   row.dataset.tab = String(id || "");
   row.dataset.memberId = String(id || "");
   const avatar = document.createElement("span");
   avatar.className = "mn-presence-avatar";
   avatar.style.background = safeColor(color);
-  const avatarUrl = isSelf && avatarPath ? bridge.assetUrl(String(avatarPath)) : "";
+  const avatarText = String(avatarValue || "");
+  const avatarUrl = avatarText.startsWith("data:image/")
+    ? avatarText
+    : isSelf && avatarText
+      ? bridge.assetUrl(avatarText)
+      : "";
   if (avatarUrl) {
     const img = document.createElement("img");
     img.src = avatarUrl;
@@ -259,13 +384,24 @@ function renderMembers() {
     self.name,
     self.color,
     self.avatar,
-    [...remotes.entries()].map(([id, entry]) => [id, entry.name, entry.color]),
+    selfAvatarData,
+    [...remotes.entries()].map(([id, entry]) => [
+      id,
+      entry.name,
+      entry.color,
+      entry.avatar || "",
+      cursorIsStale(entry),
+    ]),
   ]);
   if (signature === membersSignature && membersEl.childElementCount > 0) return;
   membersSignature = signature;
-  membersEl.replaceChildren(makeMemberRow(clientId, self.name, self.color, true, self.avatar));
+  membersEl.replaceChildren(
+    makeMemberRow(clientId, self.name, self.color, true, selfAvatarData || self.avatar),
+  );
   for (const [id, entry] of remotes) {
-    membersEl.append(makeMemberRow(id, entry.name, entry.color, false));
+    membersEl.append(
+      makeMemberRow(id, entry.name, entry.color, false, entry.avatar || "", cursorIsStale(entry)),
+    );
   }
 }
 
@@ -451,6 +587,51 @@ function createPresencePanel(viewport) {
   renderMembers();
 }
 
+function transportSendProfile(data) {
+  try {
+    channel?.postMessage({ ...data, kind: "profile" });
+  } catch {
+    /* channel closed */
+  }
+  const relay = relayUrl();
+  if (relay) {
+    if (relayAuthMode === "required" && !relayToken()) return;
+    fetch(`${relay}/presence`, {
+      method: "POST",
+      headers: relayHeaders(),
+      body: JSON.stringify(data),
+      keepalive: true,
+    }).catch(() => {});
+    return;
+  }
+  if (bridge.hasWeb && webPresenceReady()) {
+    fetch("/api/presence", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-khaoyu-tab": clientId,
+        ...(document.cookie.match(/khaoyu_local_csrf=([^;]+)/)
+          ? { "x-khaoyu-csrf": document.cookie.match(/khaoyu_local_csrf=([^;]+)/)[1] }
+          : {}),
+      },
+      body: JSON.stringify(data),
+      keepalive: true,
+    }).catch(() => {});
+  }
+}
+
+function announceProfile() {
+  const { name, color } = selfIdentity();
+  transportSendProfile({
+    tab: clientId,
+    boardId: state.board?.id || "",
+    name,
+    color,
+    avatar: selfAvatarData || undefined,
+    profileOnly: true,
+  });
+}
+
 function transportSend(data) {
   try {
     channel?.postMessage(data);
@@ -484,10 +665,11 @@ function transportSend(data) {
   }
 }
 
-function flushPending() {
+function flushPending(options = {}) {
   pendingTimer = 0;
   if (!pendingPoint || !state.board) return;
   const { name, color } = selfIdentity();
+  lastSentPoint = { x: pendingPoint.x, y: pendingPoint.y };
   lastSentAt = Date.now();
   transportSend({
     tab: clientId,
@@ -496,6 +678,7 @@ function flushPending() {
     color,
     x: pendingPoint.x,
     y: pendingPoint.y,
+    ...(options.heartbeat ? { heartbeat: true } : {}),
   });
 }
 
@@ -540,6 +723,7 @@ function publishBoardSnapshot(options = {}) {
   if (!allowWhileEditing && state.editing) return false;
   if (relayAuthMode === "required" && !relayToken()) return false;
   const boardId = state.board.id;
+  addSharedBoard(boardId);
   return fetch(`${relay}/board`, {
     method: "POST",
     headers: relayHeaders(),
@@ -594,6 +778,40 @@ async function onRelayBoard(event) {
     const data = JSON.parse(event.data);
     const relay = relayUrl();
     if (!relay || !data.boardId) return;
+    if (data.removed) {
+      const boardId = String(data.boardId);
+      if (!isSharedBoard(boardId)) return;
+      removeSharedBoard(boardId);
+      const wasCurrent = state.board?.id === boardId;
+      const existsLocally =
+        wasCurrent || (state.boards || []).some((entry) => entry.id === boardId);
+      if (!existsLocally) return;
+      try {
+        await bridge.deleteBoard(boardId);
+        await refreshBoards();
+        if (wasCurrent) {
+          const next = firstOpenableBoard();
+          if (next) {
+            await openBoard(next.id, { flush: false });
+          } else {
+            window.dispatchEvent(
+              new CustomEvent("mn:toast", {
+                detail: { message: "A shared board was deleted by its host" },
+              }),
+            );
+          }
+        } else {
+          window.dispatchEvent(
+            new CustomEvent("mn:toast", {
+              detail: { message: "A shared board was deleted by its host" },
+            }),
+          );
+        }
+      } catch {
+        /* deleting a removed shared board is best-effort */
+      }
+      return;
+    }
     if (!state.board || data.boardId !== state.board.id) {
       // A board this device does not have yet (or is not viewing): download it from the relay so
       // a shared link works for friends on their own machines, then open it if it was wanted.
@@ -715,6 +933,7 @@ async function bootstrapBoard(boardId) {
       }
       try {
         await bridge.saveBoard(snapshot.data.id, JSON.stringify(snapshot.data), null);
+        addSharedBoard(boardId);
         await refreshBoards();
       } catch {
         notifyBootstrapFailure(
@@ -757,6 +976,7 @@ async function relayConnect() {
     relayEvents = new EventSource(url);
     relayEvents.addEventListener("open", () => {
       dispatchPresenceStatus({ mode: "relay", connected: true });
+      announceProfile();
       bootstrapWantedBoard();
     });
     relayEvents.addEventListener("error", () => {
@@ -975,6 +1195,7 @@ function connectWebEvents() {
     webEvents = new EventSource(`/api/events?tab=${encodeURIComponent(clientId)}`);
     webEvents.addEventListener("open", () => {
       dispatchPresenceStatus({ mode: "web", connected: true });
+      announceProfile();
       bootstrapWantedBoard();
     });
     webEvents.addEventListener("presence", (event) => {
@@ -1019,6 +1240,8 @@ export function initPresence() {
   } catch {
     clientId = `tab-${Math.random().toString(36).slice(2)}`;
   }
+
+  knownBoardIds = new Set((state.boards || []).map((entry) => entry.id).filter(Boolean));
 
   try {
     wantedBoardId = new URLSearchParams(window.location.search).get("board") || "";
@@ -1106,6 +1329,10 @@ export function initPresence() {
   } catch {
     channel = null;
   }
+  void refreshSelfAvatar().then(() => {
+    announceProfile();
+    renderMembers();
+  });
 
   if (bridge.hasWeb) {
     connectWebEvents();
@@ -1118,6 +1345,31 @@ export function initPresence() {
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   window.addEventListener("beforeunload", sendLeave);
   subscribe((kind) => {
+    if (kind === "boards" || kind === "board") {
+      const currentIds = new Set((state.boards || []).map((entry) => entry.id).filter(Boolean));
+      if (kind === "board" && state.board?.id) currentIds.add(state.board.id);
+      if (kind === "boards") {
+        const removedIds = [...knownBoardIds].filter((id) => !currentIds.has(id));
+        const relay = relayUrl();
+        for (const removedId of removedIds) {
+          if (!isSharedBoard(removedId)) continue;
+          if (relay) {
+            try {
+              fetch(`${relay}/board-delete`, {
+                method: "POST",
+                headers: relayHeaders(),
+                body: JSON.stringify({ tab: clientId, boardId: removedId }),
+                keepalive: true,
+              }).catch(() => {});
+            } catch {
+              /* relay unreachable */
+            }
+          }
+          removeSharedBoard(removedId);
+        }
+      }
+      knownBoardIds = currentIds;
+    }
     if (
       kind === "boards" &&
       wantedBoardId &&
@@ -1163,6 +1415,10 @@ export function initPresence() {
   });
   window.addEventListener("mn:settings-changed", () => {
     reconnectRelay();
+    void refreshSelfAvatar().then(() => {
+      announceProfile();
+      renderMembers();
+    });
     renderMembers();
     // Joining (saving a relay address) is the moment a waiting shared-board download can
     // finally proceed — do not depend solely on the stream-open event or the retry tick.
@@ -1171,6 +1427,16 @@ export function initPresence() {
   window.addEventListener("mn:relay-sync-now", () => {
     publishBoardSnapshot({ allowWhileEditing: true });
   });
+  let heartbeatTicks = 0;
+  window.setInterval(() => {
+    heartbeatTicks += 1;
+    // Re-announce profile periodically so a friend who never moves the mouse stays listed.
+    if (heartbeatTicks % 6 === 0) announceProfile();
+    const point = pendingPoint || lastSentPoint;
+    if (!state.board || !point) return;
+    pendingPoint = point;
+    flushPending({ heartbeat: true });
+  }, HEARTBEAT_MS);
   window.setInterval(pruneRemotes, 1000);
   // Retry a wanted board that is still missing locally (link opened before joining, host not
   // published yet, transient failures) until it appears in state.boards or the wanted id clears.

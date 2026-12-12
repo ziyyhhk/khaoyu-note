@@ -151,6 +151,82 @@ try {
     JSON.stringify(presence.data)
   );
 
+  const validAvatar =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  const avatarResponse = await post(
+    "/presence",
+    { tab: "tab-a", boardId: "room-1", name: "AlAvatar", color: "#D64545", avatar: validAvatar, x: 121, y: 241 },
+    "tab-a"
+  );
+  check("presence with avatar post accepted", avatarResponse.ok);
+  const avatarPresence = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlAvatar",
+    "presence event with avatar"
+  );
+  check(
+    "presence with valid avatar reaches the other client intact",
+    avatarPresence.data.avatar === validAvatar,
+    JSON.stringify({ avatarLength: String(avatarPresence.data.avatar || "").length })
+  );
+
+  const replayClient = collectEvents("tab-c");
+  try {
+    const replayedAvatarPresence = await waitFor(
+      replayClient.events,
+      (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlAvatar",
+      "presence avatar replay"
+    );
+    check(
+      "presence avatar replays to a late joiner",
+      replayedAvatarPresence.data.avatar === validAvatar,
+      JSON.stringify({ avatarLength: String(replayedAvatarPresence.data.avatar || "").length })
+    );
+  } finally {
+    replayClient.stop();
+  }
+
+  const oversizedAvatar = `data:image/png;base64,${"A".repeat(20001)}`;
+  await post(
+    "/presence",
+    { tab: "tab-a", boardId: "room-1", name: "AlBig", color: "#D64545", avatar: oversizedAvatar, x: 122, y: 242 },
+    "tab-a"
+  );
+  const oversizedPresence = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlBig",
+    "presence event with oversized avatar"
+  );
+  check(
+    "presence with oversized avatar is stripped",
+    !oversizedPresence.data.avatar,
+    JSON.stringify({ avatarLength: String(oversizedPresence.data.avatar || "").length })
+  );
+
+  await post(
+    "/presence",
+    {
+      tab: "tab-a",
+      boardId: "room-1",
+      name: "AlBad",
+      color: "#D64545",
+      avatar: "https://example.com/avatar.png",
+      x: 123,
+      y: 243,
+    },
+    "tab-a"
+  );
+  const badAvatarPresence = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlBad",
+    "presence event with non-data avatar"
+  );
+  check(
+    "presence with non-data avatar is stripped",
+    !badAvatarPresence.data.avatar,
+    JSON.stringify({ avatarLength: String(badAvatarPresence.data.avatar || "").length })
+  );
+
   const boardResponse = await post(
     "/board",
     { tab: "tab-a", boardId: "room-1", updatedAt: 42000, data: { id: "room-1", title: "Relay Title", cards: [] } },
@@ -276,6 +352,34 @@ try {
     Boolean(replayedLobbyChat) && replayedLobbyChat.data.boardId === "room-1",
     JSON.stringify(replayedLobbyChat.data)
   );
+
+  const badDeleteResponse = await post("/board-delete", { tab: "tab-a", boardId: "" }, "tab-a");
+  check("board-delete without boardId is rejected", badDeleteResponse.status === 400);
+
+  const deleteResponse = await post("/board-delete", { tab: "tab-a", boardId: "room-1" }, "tab-a");
+  check("board-delete post accepted", deleteResponse.ok);
+  const roomRemoved = await waitFor(
+    clientAfterRestart.events,
+    (entry) => entry.event === "board" && entry.data.boardId === "room-1" && entry.data.removed === true,
+    "board removal event for room client"
+  );
+  check(
+    "board-delete reaches the room client with removed:true",
+    Boolean(roomRemoved) && roomRemoved.data.removed === true,
+    JSON.stringify(roomRemoved.data)
+  );
+  const lobbyRemoved = await waitFor(
+    lobbyAfterRestart.events,
+    (entry) => entry.event === "board" && entry.data.boardId === "room-1" && entry.data.removed === true,
+    "board removal event for lobby client"
+  );
+  check(
+    "board-delete reaches the lobby client with removed:true",
+    Boolean(lobbyRemoved) && lobbyRemoved.data.removed === true,
+    JSON.stringify(lobbyRemoved.data)
+  );
+  const afterDeleteResponse = await fetch(`${base}/board/room-1`);
+  check("board snapshot is gone after board-delete", afterDeleteResponse.status === 404, `status=${afterDeleteResponse.status}`);
   clientAfterRestart?.stop();
   lobbyAfterRestart?.stop();
   clientAfterRestart = undefined;

@@ -1667,7 +1667,11 @@ async function handlePresence(request, response) {
       return;
     }
     const color = /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5B6BD6";
-    const data = { tab, boardId, name: String(body.name || "Guest").slice(0, 40), color, x, y };
+    const avatar =
+      typeof body.avatar === "string" && body.avatar.startsWith("data:image/") && body.avatar.length <= 20000
+        ? body.avatar
+        : "";
+    const data = { tab, boardId, name: String(body.name || "Guest").slice(0, 40), color, avatar, x, y };
     presenceByTab.set(tab, data);
     broadcastPresence(data);
   }

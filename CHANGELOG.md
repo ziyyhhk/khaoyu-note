@@ -11,6 +11,19 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.47.4] - 2026-12-12
+
+### Fixes
+
+- Friends stay visible: presence heartbeats keep member entries alive while only real mouse
+  movement refreshes the cursor, so cursors stop vanishing and reappearing. Friends on other
+  boards still show in the member list.
+- Avatars travel with presence: member rows show each person's uploaded avatar image (tiny
+  downscaled copy) instead of initials only, and your own row follows profile changes instantly.
+- Deleted shared boards stay deleted: deleting a shared board now removes its relay snapshot
+  and tells connected friends to remove their downloaded copy, instead of resurrecting it on
+  the next link open.
+
 ## [0.47.3] - 2026-12-12
 
 ### Fixes
