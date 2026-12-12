@@ -69,6 +69,10 @@ over relay/web host/windows; OS deep links reliably download shared boards on fi
 download now, with clear toasts for the two failure cases; the Friends panel sits on the right,
 collapsed, clear of the tool rail.
 
+0.47.2 note (2026-12-12): shared-board downloads retry until they land (late Join still gets the
+board), failures explain themselves, other-board friends show in the member list, and your own
+panel row follows profile changes instantly.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
