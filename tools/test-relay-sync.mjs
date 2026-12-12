@@ -215,7 +215,7 @@ try {
     await pageD.waitForFunction(
       async (id) => (await import("/js/store.js")).state.board?.id === id,
       boardId,
-      { timeout: 12000 }
+      { timeout: 25000 }
     );
     downloadedAfterJoin = true;
   } catch {

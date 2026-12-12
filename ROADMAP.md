@@ -73,6 +73,9 @@ collapsed, clear of the tool rail.
 board), failures explain themselves, other-board friends show in the member list, and your own
 panel row follows profile changes instantly.
 
+0.47.3 note (2026-12-12): Join triggers the waiting download immediately, without depending on
+stream-open timing.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
