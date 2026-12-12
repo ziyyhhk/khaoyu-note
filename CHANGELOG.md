@@ -11,6 +11,13 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.47.3] - 2026-12-12
+
+### Fixes
+
+- Joining now immediately retries a waiting shared-board download instead of depending only on
+  the relay stream opening or the periodic retry — late joiners get the board right away.
+
 ## [0.47.2] - 2026-12-12
 
 ### Fixes

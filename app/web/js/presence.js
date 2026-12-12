@@ -1164,6 +1164,9 @@ export function initPresence() {
   window.addEventListener("mn:settings-changed", () => {
     reconnectRelay();
     renderMembers();
+    // Joining (saving a relay address) is the moment a waiting shared-board download can
+    // finally proceed — do not depend solely on the stream-open event or the retry tick.
+    bootstrapWantedBoard();
   });
   window.addEventListener("mn:relay-sync-now", () => {
     publishBoardSnapshot({ allowWhileEditing: true });
