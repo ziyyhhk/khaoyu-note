@@ -1,6 +1,6 @@
 [package]
 name = "khaoyu-note"
-version = "0.46.2"
+version = "0.47.0"
 description = "Local-first visual notes and boards"
 edition = "2021"
 rust-version = "1.90"
