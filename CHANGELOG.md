@@ -11,6 +11,18 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.47.2] - 2026-12-12
+
+### Fixes
+
+- Shared boards now reliably reach friends who open the link before joining: the download
+  retries every 5 seconds and immediately on relay reconnect, so the board appears in Workspace
+  and opens as soon as the address is set and the host has published — with a clear toast
+  explaining exactly what is missing instead of silence.
+- Friends on other boards now appear in the Friends member list (their cursor stays hidden until
+  you are on the same board), and your own row updates instantly when your name, color, or
+  avatar image changes.
+
 ## [0.47.1] - 2026-12-12
 
 ### Fixes

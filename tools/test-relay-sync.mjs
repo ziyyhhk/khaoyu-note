@@ -173,6 +173,70 @@ try {
     JSON.stringify(deepLinked.texts)
   );
   await contextC.close().catch(() => {});
+
+  // Fourth phase: a fresh profile with NO relay URL configured receives the DOM deep-link
+  // event first. With no syncUrl the board cannot be downloaded yet, so D must stay on its
+  // own board; once syncUrl is set and settings change, the retry after Join downloads and
+  // opens A's board.
+  const contextD = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const pageD = await contextD.newPage();
+  pageD.on("pageerror", (error) => errors.push("D pageerror: " + error.message));
+  await pageD.goto(url, { waitUntil: "load" });
+  await pageD.waitForTimeout(1600);
+  await pageD.waitForFunction(async () => Boolean((await import("/js/store.js")).state.board), null, {
+    timeout: 10000,
+  });
+  const ownBoardId = await pageD.evaluate(async () => (await import("/js/store.js")).state.board?.id || "");
+  await pageD.evaluate((id) => {
+    window.dispatchEvent(new CustomEvent("mn:deep-link", { detail: { boardId: id } }));
+  }, boardId);
+  await pageD.waitForTimeout(1500);
+  const stillOwnBoardId = await pageD.evaluate(
+    async () => (await import("/js/store.js")).state.board?.id || ""
+  );
+  check(
+    "page D does not download A's board before a relay URL is set",
+    Boolean(ownBoardId) && stillOwnBoardId === ownBoardId && stillOwnBoardId !== boardId,
+    `own=${ownBoardId} current=${stillOwnBoardId}`
+  );
+
+  await pageD.evaluate((relayUrl) => {
+    let settings = {};
+    try {
+      settings = JSON.parse(localStorage.getItem("ky.settings") || "{}") || {};
+    } catch {}
+    settings.syncUrl = relayUrl;
+    localStorage.setItem("ky.settings", JSON.stringify(settings));
+    window.dispatchEvent(new CustomEvent("mn:settings-changed"));
+  }, relayBase);
+
+  let downloadedAfterJoin = false;
+  try {
+    await pageD.waitForFunction(
+      async (id) => (await import("/js/store.js")).state.board?.id === id,
+      boardId,
+      { timeout: 12000 }
+    );
+    downloadedAfterJoin = true;
+  } catch {
+    downloadedAfterJoin = false;
+  }
+  const afterJoin = await pageD
+    .evaluate(async (id) => {
+      const store = await import("/js/store.js");
+      return {
+        id: store.state.board?.id || "",
+        inBoards: (store.state.boards || []).some((board) => board.id === id),
+      };
+    }, boardId)
+    .catch(() => ({ id: "", inBoards: false }));
+  check(
+    "page D downloads and opens A's board on retry after syncUrl is set",
+    downloadedAfterJoin && afterJoin.id === boardId,
+    JSON.stringify(afterJoin)
+  );
+  check("page D lists A's board in state.boards", afterJoin.inBoards, JSON.stringify(afterJoin));
+  await contextD.close().catch(() => {});
 } catch (error) {
   check(`relay sync flow completed (${error.message})`, false);
 } finally {

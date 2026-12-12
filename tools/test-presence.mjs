@@ -255,6 +255,77 @@ const bothOnB =
   (await presenceChatItem(pageB, "hello from A")) && (await presenceChatItem(pageB, "reply from B"));
 check("both chat messages persist in the DOM after the reply", Boolean(bothOnA && bothOnB));
 
+// Other-board members: chat above is board-scoped, so this runs after it. Page B moves to a
+// different board; page A must still list B as a member even though they are no longer on the
+// same board. B's display name is the default "Guest" here (no profile set yet).
+await ensurePresencePanelOpen(pageA);
+const sharedBoardId = await pageB.evaluate(async () => (await import("/js/store.js")).state.board?.id || "");
+const sideBoardId = await pageB
+  .evaluate(async () => {
+    const store = await import("/js/store.js");
+    const doc = await store.createBoard("B Side Board");
+    return doc?.id || store.state.board?.id || "";
+  })
+  .catch(() => "");
+await pageB.mouse.move(560, 380, { steps: 8 });
+await pageA.waitForTimeout(1000);
+let otherBoardPollOk = false;
+try {
+  await pageA.waitForFunction(
+    () => {
+      const el = document.querySelector("[data-presence-members]");
+      if (!el) return false;
+      const nested = el.firstElementChild?.children?.length || 0;
+      const lines = (el.innerText || el.textContent || "")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      return el.children.length >= 2 || nested >= 2 || lines.length >= 2;
+    },
+    null,
+    { timeout: 3000 }
+  );
+  otherBoardPollOk = true;
+} catch {
+  otherBoardPollOk = false;
+}
+const otherBoardMembersA = await presenceMembersInfo(pageA);
+check(
+  "page A lists page B as a member while B is on a different board",
+  Boolean(sideBoardId && sideBoardId !== sharedBoardId) &&
+    otherBoardPollOk &&
+    (otherBoardMembersA.children >= 2 || otherBoardMembersA.lines >= 2) &&
+    otherBoardMembersA.text.includes("Guest"),
+  `side=${sideBoardId} :: children=${otherBoardMembersA.children} :: ${otherBoardMembersA.text.slice(0, 120)}`
+);
+if (sharedBoardId) {
+  await pageB.evaluate(async (id) => {
+    const store = await import("/js/store.js");
+    await store.openBoard(id);
+  }, sharedBoardId);
+  await pageB.waitForTimeout(500);
+}
+
+// Profile rename refresh: changing the profile name in settings and broadcasting the change
+// must re-render page A's own members entry with the new name.
+await ensurePresencePanelOpen(pageA);
+await pageA.evaluate(() => {
+  let settings = {};
+  try {
+    settings = JSON.parse(localStorage.getItem("ky.settings") || "{}") || {};
+  } catch {}
+  settings.profile = { ...(settings.profile || {}), name: "Renamed Person" };
+  localStorage.setItem("ky.settings", JSON.stringify(settings));
+  window.dispatchEvent(new CustomEvent("mn:settings-changed"));
+});
+await pageA.waitForTimeout(500);
+const renamedMembersA = await presenceMembersInfo(pageA);
+check(
+  "page A's members list shows the renamed profile name",
+  renamedMembersA.text.includes("Renamed Person"),
+  renamedMembersA.text.slice(0, 120)
+);
+
 // Share copies a board link for this board onto the clipboard.
 await pageA.evaluate(() => {
   window.__copiedLink = null;

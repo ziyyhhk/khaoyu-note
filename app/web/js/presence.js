@@ -21,6 +21,9 @@ let webEvents = null;
 let wantedBoardId = "";
 const bootstrapAttempted = new Set();
 const bootstrapNoRelayNotified = new Set();
+const bootstrapFailureNotified = new Set();
+let bootstrapRetryTimer = 0;
+const BOOTSTRAP_RETRY_MS = 5000;
 let pendingRemote = null;
 let boardTimer = 0;
 let lastSentAt = 0;
@@ -95,7 +98,8 @@ function selfIdentity() {
   const color = /^#[0-9a-f]{6}$/i.test(profile.color || "")
     ? profile.color
     : PALETTE[hashOf(clientId) % PALETTE.length];
-  return { name, color };
+  const avatar = String(profile.avatar || "");
+  return { name, color, avatar };
 }
 
 function safeColor(value) {
@@ -158,10 +162,8 @@ function upsertRemote(data) {
   const x = Number(data.x);
   const y = Number(data.y);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-  if (data.boardId && state.board && data.boardId !== state.board.id) {
-    removeRemote(id);
-    return;
-  }
+  // Keep the entry even when the remote is on another board: the member list shows everyone,
+  // while positionRemote hides their cursor until both sides view the same board.
   const color = safeColor(data.color);
   const name = String(data.name || "Guest").slice(0, 40);
   let entry = remotes.get(id);
@@ -215,7 +217,7 @@ function pruneRemotes() {
   renderMembers();
 }
 
-function makeMemberRow(id, name, color, isSelf) {
+function makeMemberRow(id, name, color, isSelf, avatarPath = "") {
   const row = document.createElement("div");
   row.className = isSelf ? "mn-presence-member is-self" : "mn-presence-member";
   row.dataset.tab = String(id || "");
@@ -223,7 +225,21 @@ function makeMemberRow(id, name, color, isSelf) {
   const avatar = document.createElement("span");
   avatar.className = "mn-presence-avatar";
   avatar.style.background = safeColor(color);
-  avatar.textContent = initialsFor(name);
+  const avatarUrl = isSelf && avatarPath ? bridge.assetUrl(String(avatarPath)) : "";
+  if (avatarUrl) {
+    const img = document.createElement("img");
+    img.src = avatarUrl;
+    img.alt = "";
+    img.setAttribute("aria-hidden", "true");
+    img.style.width = "100%";
+    img.style.height = "100%";
+    img.style.borderRadius = "50%";
+    img.style.objectFit = "cover";
+    img.style.display = "block";
+    avatar.append(img);
+  } else {
+    avatar.textContent = initialsFor(name);
+  }
   const nameEl = document.createElement("span");
   nameEl.className = "mn-presence-name";
   nameEl.textContent = isSelf ? `${name} (You)` : name;
@@ -242,11 +258,12 @@ function renderMembers() {
   const signature = JSON.stringify([
     self.name,
     self.color,
+    self.avatar,
     [...remotes.entries()].map(([id, entry]) => [id, entry.name, entry.color]),
   ]);
   if (signature === membersSignature && membersEl.childElementCount > 0) return;
   membersSignature = signature;
-  membersEl.replaceChildren(makeMemberRow(clientId, self.name, self.color, true));
+  membersEl.replaceChildren(makeMemberRow(clientId, self.name, self.color, true, self.avatar));
   for (const [id, entry] of remotes) {
     membersEl.append(makeMemberRow(id, entry.name, entry.color, false));
   }
@@ -601,8 +618,38 @@ async function onRelayBoard(event) {
   }
 }
 
+function notifyBootstrapFailure(boardId, kind, message) {
+  const key = `${boardId}:${kind}`;
+  if (bootstrapFailureNotified.has(key)) return;
+  bootstrapFailureNotified.add(key);
+  window.dispatchEvent(new CustomEvent("mn:toast", { detail: { message } }));
+}
+
+function stopBootstrapRetry() {
+  if (!bootstrapRetryTimer) return;
+  window.clearInterval(bootstrapRetryTimer);
+  bootstrapRetryTimer = 0;
+}
+
+function startBootstrapRetry() {
+  if (bootstrapRetryTimer) return;
+  bootstrapRetryTimer = window.setInterval(() => {
+    if (!wantedBoardId || (state.boards || []).some((entry) => entry.id === wantedBoardId)) {
+      stopBootstrapRetry();
+      return;
+    }
+    if (!relayUrl()) return;
+    bootstrapWantedBoard();
+  }, BOOTSTRAP_RETRY_MS);
+}
+
+function restartBootstrapRetry() {
+  stopBootstrapRetry();
+  startBootstrapRetry();
+}
+
 // Download a shared board snapshot into the local database. Runs once per board per session;
-// a failed fetch clears the attempt so a later event can retry.
+// a failed fetch clears the attempt so a later event (or the retry timer) can try again.
 function bootstrapWantedBoard() {
   if (!wantedBoardId) return;
   if ((state.boards || []).some((entry) => entry.id === wantedBoardId)) return;
@@ -610,7 +657,9 @@ function bootstrapWantedBoard() {
 }
 
 async function bootstrapBoard(boardId) {
-  if (!boardId || bootstrapAttempted.has(boardId)) return;
+  if (!boardId) return;
+  if (boardId === wantedBoardId) startBootstrapRetry();
+  if (bootstrapAttempted.has(boardId)) return;
   const relay = relayUrl();
   if (!relay) {
     if (!bootstrapNoRelayNotified.has(boardId)) {
@@ -626,28 +675,56 @@ async function bootstrapBoard(boardId) {
     }
     return;
   }
+  const downloadMessage =
+    "Could not download the shared board from the relay. Check the address and that the host is online, then open the link again.";
   bootstrapAttempted.add(boardId);
   try {
     const exists = (state.boards || []).some((entry) => entry.id === boardId);
     if (!exists) {
-      const response = await fetch(`${relay}/board/${encodeURIComponent(boardId)}`, {
-        headers: relayHeaders(),
-      });
-      if (response.status === 404) {
-        window.dispatchEvent(
-          new CustomEvent("mn:toast", {
-            detail: {
-              message:
-                "That board is not on the relay yet. Ask the host to open it and click Sync now, then open the link again.",
-            },
-          })
-        );
+      let response;
+      try {
+        response = await fetch(`${relay}/board/${encodeURIComponent(boardId)}`, {
+          headers: relayHeaders(),
+        });
+      } catch {
+        notifyBootstrapFailure(boardId, "download", downloadMessage);
+        throw new Error("download failed");
       }
-      if (!response.ok) throw new Error("no snapshot");
-      const snapshot = await response.json();
-      if (!snapshot.data?.id) throw new Error("bad snapshot");
-      await bridge.saveBoard(snapshot.data.id, JSON.stringify(snapshot.data), null);
-      await refreshBoards();
+      if (response.status === 404) {
+        notifyBootstrapFailure(
+          boardId,
+          "not-found",
+          "That board is not on the relay yet. Ask the host to open it and click Sync now, then open the link again."
+        );
+        throw new Error("no snapshot");
+      }
+      if (!response.ok) {
+        notifyBootstrapFailure(boardId, "download", downloadMessage);
+        throw new Error("no snapshot");
+      }
+      let snapshot;
+      try {
+        snapshot = await response.json();
+      } catch {
+        notifyBootstrapFailure(boardId, "download", downloadMessage);
+        throw new Error("bad snapshot");
+      }
+      if (!snapshot.data?.id) {
+        notifyBootstrapFailure(boardId, "download", downloadMessage);
+        throw new Error("bad snapshot");
+      }
+      try {
+        await bridge.saveBoard(snapshot.data.id, JSON.stringify(snapshot.data), null);
+        await refreshBoards();
+      } catch {
+        notifyBootstrapFailure(
+          boardId,
+          "save",
+          "Downloaded the shared board but could not save it locally."
+        );
+        throw new Error("save failed");
+      }
+      if ((state.boards || []).some((entry) => entry.id === boardId)) stopBootstrapRetry();
       window.dispatchEvent(
         new CustomEvent("mn:toast", {
           detail: { message: "Shared board downloaded from the live relay" },
@@ -659,6 +736,7 @@ async function bootstrapBoard(boardId) {
     }
   } catch {
     bootstrapAttempted.delete(boardId);
+    if (boardId === wantedBoardId) startBootstrapRetry();
   }
 }
 
@@ -953,12 +1031,14 @@ export function initPresence() {
     const boardId = String(event.detail?.boardId || "");
     if (!boardId) return;
     wantedBoardId = boardId;
+    restartBootstrapRetry();
     if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
   });
   window.addEventListener("mn:board-missing", (event) => {
     const boardId = String(event.detail?.boardId || "");
     if (!boardId) return;
     wantedBoardId = boardId;
+    restartBootstrapRetry();
     if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
   });
   // OS deep links arrive through Tauri, not the DOM listener above: record the wanted board
@@ -971,6 +1051,7 @@ export function initPresence() {
           const boardId = String(event?.payload?.boardId || "");
           if (!boardId) return;
           wantedBoardId = boardId;
+          restartBootstrapRetry();
           if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
         });
         listening?.catch?.(() => {});
@@ -988,11 +1069,13 @@ export function initPresence() {
             const boardId = String(payload?.boardId || "");
             if (!boardId) return;
             wantedBoardId = boardId;
+            restartBootstrapRetry();
             if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
           })
           .catch(() => {});
       } else if (pending?.boardId) {
         wantedBoardId = String(pending.boardId);
+        restartBootstrapRetry();
         if (!(state.boards || []).some((entry) => entry.id === wantedBoardId)) {
           void bootstrapBoard(wantedBoardId);
         }
@@ -1035,6 +1118,13 @@ export function initPresence() {
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   window.addEventListener("beforeunload", sendLeave);
   subscribe((kind) => {
+    if (
+      kind === "boards" &&
+      wantedBoardId &&
+      (state.boards || []).some((entry) => entry.id === wantedBoardId)
+    ) {
+      stopBootstrapRetry();
+    }
     if (kind === "board") {
       chatSeen.clear();
       messagesEl?.replaceChildren();
@@ -1079,6 +1169,9 @@ export function initPresence() {
     publishBoardSnapshot({ allowWhileEditing: true });
   });
   window.setInterval(pruneRemotes, 1000);
+  // Retry a wanted board that is still missing locally (link opened before joining, host not
+  // published yet, transient failures) until it appears in state.boards or the wanted id clears.
+  startBootstrapRetry();
 
   const shareButton = document.getElementById("share-btn");
   if (shareButton) {
