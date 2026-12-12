@@ -108,6 +108,10 @@ export const DOCUMENTATION_SECTIONS = [
         and everyone pastes the <code>https://…ts.net</code> address. Friends keep editing while you are offline.</li>
         <li><strong>Board file:</strong> <strong>Share → Save board file</strong>, send the
         <code>.json</code> file, and your friend uses <strong>Share → Open board file</strong>.</li>
+        <li><strong>Friends panel:</strong> A Friends panel sits on the left of the board: it lists
+        who is here right now (name and color) and has a chat box. Chat and cursors need the same live
+        connection address set in Settings &gt; Account; board-file sharing works without it, but
+        chat/cursors need the live connection.</li>
       </ul>
       <h3>No server account</h3>
       <p>Boards and settings work without an account, and there is no remote account to sign in to.

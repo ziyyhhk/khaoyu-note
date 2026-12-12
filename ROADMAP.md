@@ -62,6 +62,9 @@ Host LAN / Join work over local `http://192.168…` addresses.
 0.46.2 note (2026-12-11): the host PC's connection test falls back to loopback, so a firewall
 blocking the LAN address no longer shows a false “cannot reach” on the hosting machine.
 
+0.47.0 note (2026-12-12): a left-side Friends panel shows who's on the board and carries chat
+over relay/web host/windows; OS deep links reliably download shared boards on first open.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is

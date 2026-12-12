@@ -1675,6 +1675,63 @@ async function handlePresence(request, response) {
   response.end(JSON.stringify({ ok: true }));
 }
 
+// Live board chat: recent messages relayed over the same SSE stream, kept in memory only
+// (last 50 per board) so late joiners can replay the conversation context.
+const chatByBoard = new Map();
+
+function broadcastChat(data) {
+  for (const client of liveClients) {
+    if (client.tab === data.tab) continue;
+    writeLiveEvent(client, "chat", data);
+  }
+}
+
+async function handleChat(request, response) {
+  const session = currentSession(request);
+  if (!session) {
+    response.writeHead(401, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    response.end(JSON.stringify({ error: "Sign in required" }));
+    return;
+  }
+  let body = {};
+  try {
+    body = JSON.parse((await readBody(request)) || "{}");
+  } catch {
+    response.writeHead(400, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: "Invalid chat payload" }));
+    return;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) body = {};
+  const tab = String(request.headers["x-khaoyu-tab"] || body.tab || "").slice(0, 80);
+  const boardId = String(body.boardId || "").slice(0, 80);
+  const text = String(body.text || "").slice(0, 500);
+  if (!boardId || !text.trim()) {
+    response.writeHead(400, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: "boardId and text required" }));
+    return;
+  }
+  const color = /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5B6BD6";
+  const msg = {
+    tab,
+    boardId,
+    name: String(body.name || "Guest").slice(0, 40),
+    color,
+    text,
+    ts: Date.now(),
+    id: `c_${crypto.randomUUID()}`,
+  };
+  let messages = chatByBoard.get(boardId);
+  if (!messages) {
+    messages = [];
+    chatByBoard.set(boardId, messages);
+  }
+  messages.push(msg);
+  while (messages.length > 50) messages.shift();
+  broadcastChat(msg);
+  response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(JSON.stringify({ ok: true, message: msg }));
+}
+
 function boardChangeFor(cmd, args, result) {
   if (cmd === "save_board") {
     return { boardId: String(args.id || ""), updatedAt: Number(result) || Date.now() };
@@ -1813,6 +1870,8 @@ const server = http.createServer(async (request, response) => {
       const client = { response, tab };
       liveClients.add(client);
       writeLiveEvent(client, "ready", { tab });
+      const recentChat = [...chatByBoard.values()].flat().sort((a, b) => a.ts - b.ts).slice(-100);
+      for (const msg of recentChat) writeLiveEvent(client, "chat", msg);
       const heartbeat = setInterval(() => {
         try { response.write(": heartbeat\n\n"); } catch { liveClients.delete(client); }
       }, 20_000);
@@ -1826,6 +1885,10 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === "POST" && url.pathname === "/api/presence") {
       await handlePresence(request, response);
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/api/chat") {
+      await handleChat(request, response);
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/invoke") {

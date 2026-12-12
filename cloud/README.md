@@ -6,6 +6,9 @@ presence cursors and board snapshots are relayed between everyone viewing the sa
 Board snapshots persist to disk (`RELAY_DATA_FILE`, default `cloud/relay-data.json`) and reload
 on startup, so a relay restart keeps shared boards. Presence and sessions stay in memory.
 
+**Chat:** The relay also relays board chat messages and persists recent chat (last 50 per board)
+to the same data file.
+
 ## Run it anywhere
 
 ### Easiest: Host LAN from inside the app (desktop)

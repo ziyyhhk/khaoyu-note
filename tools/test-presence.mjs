@@ -38,6 +38,186 @@ await pageB.mouse.move(560, 380, { steps: 8 });
 await pageA.waitForTimeout(900);
 check("page A sees page B's cursor", (await pageA.locator(".mn-remote-cursor").count()) === 1);
 
+// Friends panel: the panel may start closed (or collapsed to its toggle header), so open it
+// via its toggle only when the chat input is not already visible (toggling an open panel
+// would close it again before the chat fill below).
+async function ensurePresencePanelOpen(page) {
+  const input = page.locator("[data-chat-input]").first();
+  if (await input.isVisible().catch(() => false)) return;
+  const toggle = page.locator("[data-presence-toggle]").first();
+  if ((await toggle.count()) > 0) {
+    await toggle.click({ timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(300);
+  }
+}
+
+async function presenceMembersInfo(page) {
+  return page
+    .evaluate(() => {
+      const el = document.querySelector("[data-presence-members]");
+      if (!el) return { exists: false, children: 0, lines: 0, text: "" };
+      const nested = el.firstElementChild?.children?.length || 0;
+      const text = (el.innerText || el.textContent || "").trim();
+      return {
+        exists: true,
+        children: Math.max(el.children.length, nested),
+        lines: text.split("\n").map((line) => line.trim()).filter(Boolean).length,
+        text,
+      };
+    })
+    .catch(() => ({ exists: false, children: 0, lines: 0, text: "" }));
+}
+
+async function sendPresenceChat(page, text) {
+  await ensurePresencePanelOpen(page);
+  const input = page.locator("[data-chat-input]").first();
+  await input.fill(text, { timeout: 3000 });
+  const send = page.locator("[data-chat-send]").first();
+  if ((await send.count()) > 0) {
+    await send.click({ timeout: 3000 });
+  } else {
+    await input.press("Enter");
+  }
+}
+
+async function waitForChatText(page, text) {
+  try {
+    await page.waitForFunction(
+      (value) => {
+        const el = document.querySelector("[data-chat-messages]");
+        return Boolean(el && (el.textContent || "").includes(value));
+      },
+      text,
+      { timeout: 3000 }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function presenceChatItem(page, text) {
+  return page
+    .evaluate((value) => {
+      const item = [...document.querySelectorAll("[data-chat-message]")].find((el) =>
+        (el.textContent || "").includes(value)
+      );
+      if (!item) return null;
+      return {
+        text: (item.innerText || item.textContent || "").trim(),
+        isMine: item.classList.contains("is-mine"),
+      };
+    }, text)
+    .catch(() => null);
+}
+
+check(
+  "both pages show the friends panel with a toggle",
+  (await pageA.locator("[data-presence-panel]").count()) === 1 &&
+    (await pageB.locator("[data-presence-panel]").count()) === 1 &&
+    (await pageA.locator("[data-presence-toggle]").count()) >= 1 &&
+    (await pageB.locator("[data-presence-toggle]").count()) >= 1
+);
+
+await ensurePresencePanelOpen(pageA);
+await ensurePresencePanelOpen(pageB);
+const badgeCounts = await Promise.all([
+  pageA.locator("[data-presence-count]").count(),
+  pageB.locator("[data-presence-count]").count(),
+]);
+check("both pages show a presence count badge", badgeCounts[0] >= 1 && badgeCounts[1] >= 1, badgeCounts.join(","));
+
+// Refresh both cursors so neither remote entry expires (5s TTL) before the member assertions.
+await pageA.mouse.move(420, 320, { steps: 8 });
+await pageB.waitForTimeout(900);
+await pageB.mouse.move(560, 380, { steps: 8 });
+await pageA.waitForTimeout(900);
+await ensurePresencePanelOpen(pageA);
+await ensurePresencePanelOpen(pageB);
+
+const membersA = await presenceMembersInfo(pageA);
+check("page A's members list includes You", membersA.text.includes("You"), membersA.text.slice(0, 120));
+
+let membersBPollOk = false;
+try {
+  await pageB.waitForFunction(
+    () => {
+      const el = document.querySelector("[data-presence-members]");
+      if (!el) return false;
+      const nested = el.firstElementChild?.children?.length || 0;
+      const lines = (el.innerText || el.textContent || "")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      return el.children.length >= 2 || nested >= 2 || lines.length >= 2;
+    },
+    null,
+    { timeout: 3000 }
+  );
+  membersBPollOk = true;
+} catch {
+  membersBPollOk = false;
+}
+const membersB = await presenceMembersInfo(pageB);
+check(
+  "page B's members list has self and the remote member",
+  membersBPollOk && (membersB.children >= 2 || membersB.lines >= 2),
+  `children=${membersB.children} :: ${membersB.text.slice(0, 120)}`
+);
+
+let sentFromA = true;
+try {
+  await sendPresenceChat(pageA, "hello from A");
+} catch {
+  sentFromA = false;
+}
+check("page A can send a chat message", sentFromA);
+
+await waitForChatText(pageA, "hello from A");
+const ownItemOnA = await presenceChatItem(pageA, "hello from A");
+check(
+  "page A shows its own message marked is-mine",
+  Boolean(ownItemOnA && ownItemOnA.isMine && ownItemOnA.text.includes("hello from A")),
+  ownItemOnA?.text || "missing"
+);
+
+const receivedOnB = await waitForChatText(pageB, "hello from A");
+const itemOnB = await presenceChatItem(pageB, "hello from A");
+// B labels A by A's profile name (default "Guest" in the preview), not "You", so only the
+// message text and the absence of is-mine are asserted here.
+check(
+  "page B receives page A's chat message",
+  receivedOnB && Boolean(itemOnB && itemOnB.text.includes("hello from A")),
+  itemOnB?.text || "missing"
+);
+check(
+  "page B sees page A's message without is-mine",
+  Boolean(itemOnB && !itemOnB.isMine),
+  itemOnB?.text || "missing"
+);
+
+let sentFromB = true;
+try {
+  await sendPresenceChat(pageB, "reply from B");
+} catch {
+  sentFromB = false;
+}
+check("page B can send a chat message", sentFromB);
+
+const replyOnA = await waitForChatText(pageA, "reply from B");
+const replyItemOnA = await presenceChatItem(pageA, "reply from B");
+check(
+  "page A receives page B's reply without is-mine",
+  replyOnA && Boolean(replyItemOnA && !replyItemOnA.isMine && replyItemOnA.text.includes("reply from B")),
+  replyItemOnA?.text || "missing"
+);
+
+const bothOnA =
+  (await presenceChatItem(pageA, "hello from A")) && (await presenceChatItem(pageA, "reply from B"));
+const bothOnB =
+  (await presenceChatItem(pageB, "hello from A")) && (await presenceChatItem(pageB, "reply from B"));
+check("both chat messages persist in the DOM after the reply", Boolean(bothOnA && bothOnB));
+
 // Share copies a board link for this board onto the clipboard.
 await pageA.evaluate(() => {
   window.__copiedLink = null;
