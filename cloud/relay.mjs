@@ -18,7 +18,7 @@ const DATA_FILE =
   process.env.RELAY_DATA_FILE || path.join(path.dirname(fileURLToPath(import.meta.url)), "relay-data.json");
 const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 
-const rooms = new Map(); // boardId -> { clients:Set, presence:Map, board:{updatedAt,data}|null }
+const rooms = new Map(); // boardId -> { clients:Set, presence:Map, board:{updatedAt,data}|null, chat:Array }
 const lobbyClients = new Set(); // tabbed clients with no board room: they hear about every board
 const sessions = new Map(); // token -> { email, name, picture }
 let googleCerts = null;
@@ -27,23 +27,34 @@ let googleCertsAt = 0;
 function roomFor(boardId) {
   let room = rooms.get(boardId);
   if (!room) {
-    room = { clients: new Set(), presence: new Map(), board: null, lastSeen: Date.now() };
+    room = { clients: new Set(), presence: new Map(), board: null, chat: [], lastSeen: Date.now() };
     rooms.set(boardId, room);
   }
   room.lastSeen = Date.now();
   return room;
 }
 
-// Board snapshots persist to disk so a restart does not lose shared boards. Presence and
-// sessions stay in memory only. A missing or corrupt data file is ignored silently.
+// Board snapshots and recent chat persist to disk so a restart does not lose shared boards.
+// Presence and sessions stay in memory only. A missing or corrupt data file is ignored silently,
+// and older files that only carry boards load unchanged.
 function loadPersistedBoards() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
     const boards = parsed?.boards;
-    if (!boards || typeof boards !== "object") return;
-    for (const [boardId, snapshot] of Object.entries(boards)) {
-      if (!snapshot || typeof snapshot !== "object" || !snapshot.data || typeof snapshot.data !== "object") continue;
-      roomFor(boardId).board = { updatedAt: Number(snapshot.updatedAt) || 0, data: snapshot.data };
+    if (boards && typeof boards === "object") {
+      for (const [boardId, snapshot] of Object.entries(boards)) {
+        if (!boardId) continue;
+        if (!snapshot || typeof snapshot !== "object" || !snapshot.data || typeof snapshot.data !== "object") continue;
+        roomFor(boardId).board = { updatedAt: Number(snapshot.updatedAt) || 0, data: snapshot.data };
+      }
+    }
+    const chat = parsed?.chat;
+    if (chat && typeof chat === "object") {
+      for (const [boardId, messages] of Object.entries(chat)) {
+        if (!boardId || !Array.isArray(messages)) continue;
+        const valid = messages.filter((msg) => msg && typeof msg === "object").slice(-50);
+        if (valid.length) roomFor(boardId).chat = valid;
+      }
     }
   } catch {}
 }
@@ -64,7 +75,9 @@ function schedulePersist() {
 async function persistBoards() {
   try {
     const boards = {};
+    const chat = {};
     for (const [boardId, room] of rooms) {
+      if (Array.isArray(room.chat) && room.chat.length) chat[boardId] = room.chat.slice(-50);
       if (!room.board) continue;
       let serialized;
       try {
@@ -82,7 +95,7 @@ async function persistBoards() {
       }
       boards[boardId] = { updatedAt: room.board.updatedAt, data: room.board.data };
     }
-    const payload = JSON.stringify({ boards });
+    const payload = JSON.stringify({ boards, chat });
     await fs.promises.mkdir(path.dirname(DATA_FILE), { recursive: true });
     const tmpFile = `${DATA_FILE}.tmp-${process.pid}-${++persistSeq}`;
     await fs.promises.writeFile(tmpFile, payload, "utf8");
@@ -234,6 +247,12 @@ const server = http.createServer(async (request, response) => {
         for (const [roomId, room] of rooms) {
           if (room.board) writeEvent(client, "board", { boardId: roomId, updatedAt: room.board.updatedAt });
         }
+        const recentChat = [];
+        for (const room of rooms.values()) {
+          if (Array.isArray(room.chat)) recentChat.push(...room.chat);
+        }
+        recentChat.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+        for (const msg of recentChat.slice(-100)) writeEvent(client, "chat", msg);
         const lobbyHeartbeat = setInterval(() => {
           try { response.write(": heartbeat\n\n"); } catch { lobbyClients.delete(client); }
         }, 20_000);
@@ -249,6 +268,9 @@ const server = http.createServer(async (request, response) => {
       writeEvent(client, "ready", { tab });
       for (const data of room.presence.values()) writeEvent(client, "presence", data);
       if (room.board) writeEvent(client, "board", { boardId, updatedAt: room.board.updatedAt });
+      if (Array.isArray(room.chat)) {
+        for (const msg of room.chat) writeEvent(client, "chat", msg);
+      }
       const heartbeat = setInterval(() => {
         try { response.write(": heartbeat\n\n"); } catch { room.clients.delete(client); }
       }, 20_000);
@@ -321,6 +343,40 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { ok: true });
       return;
     }
+    if (request.method === "POST" && url.pathname === "/chat") {
+      const body = JSON.parse((await readBody(request)) || "{}");
+      const tab = String(request.headers["x-khaoyu-tab"] || body.tab || "").slice(0, 80);
+      const boardId = String(body.boardId || "").slice(0, 80);
+      if (!boardId || typeof body.text !== "string" || !body.text) {
+        sendJson(response, 400, { error: "boardId and text required" });
+        return;
+      }
+      const text = body.text.slice(0, 500);
+      if (!text) {
+        sendJson(response, 400, { error: "boardId and text required" });
+        return;
+      }
+      const parsedTs = Number(body.ts);
+      const ts = body.ts !== undefined && body.ts !== null && body.ts !== "" && Number.isFinite(parsedTs) ? parsedTs : Date.now();
+      const msg = {
+        tab,
+        boardId,
+        name: String(body.name || "Guest").slice(0, 40),
+        color: /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5B6BD6",
+        text,
+        ts,
+        id: typeof body.id === "string" && body.id ? body.id : `${tab}-${ts}`,
+      };
+      const room = roomFor(boardId);
+      if (!Array.isArray(room.chat)) room.chat = [];
+      room.chat.push(msg);
+      if (room.chat.length > 50) room.chat.splice(0, room.chat.length - 50);
+      schedulePersist();
+      broadcast(room, tab, "chat", msg);
+      broadcastLobby("chat", msg, tab);
+      sendJson(response, 200, { ok: true });
+      return;
+    }
     const boardMatch = url.pathname.match(/^\/board\/(.+)$/);
     if (request.method === "GET" && boardMatch) {
       const room = rooms.get(decodeURIComponent(boardMatch[1]));
@@ -339,11 +395,11 @@ const server = http.createServer(async (request, response) => {
 });
 
 // Forget idle rooms so a long-running relay does not grow without bound. Rooms holding a
-// board snapshot are kept, so sweeping never drops a persisted board from memory.
+// board snapshot or chat history are kept, so sweeping never drops persisted data from memory.
 setInterval(() => {
   const now = Date.now();
   for (const [boardId, room] of rooms) {
-    if (!room.clients.size && !room.board && now - room.lastSeen > 3600_000) rooms.delete(boardId);
+    if (!room.clients.size && !room.board && !(Array.isArray(room.chat) && room.chat.length) && now - room.lastSeen > 3600_000) rooms.delete(boardId);
   }
 }, 600_000).unref?.();
 

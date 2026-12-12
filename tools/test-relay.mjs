@@ -123,6 +123,8 @@ const post = (pathname, body, tab) =>
 
 let clientB;
 let lobby;
+let clientAfterRestart;
+let lobbyAfterRestart;
 try {
   await waitForServer();
   check("health responds", true);
@@ -195,14 +197,46 @@ try {
   );
   check("lobby receives later board versions too", Boolean(lobbyBoard));
 
-  // Board snapshots persist across a relay restart (presence does not need to).
+  const chatResponse = await post(
+    "/chat",
+    { tab: "tab-a", boardId: "room-1", name: "Al", color: "#D64545", text: "Hello from A", id: "chat-1", ts: 43001 },
+    "tab-a"
+  );
+  check("chat post accepted", chatResponse.ok);
+  const chatForB = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "chat" && entry.data.text === "Hello from A",
+    "chat event for room client"
+  );
+  check(
+    "chat reaches the other room client intact",
+    chatForB.data.boardId === "room-1" && chatForB.data.name === "Al" && chatForB.data.color === "#D64545" && chatForB.data.id === "chat-1",
+    JSON.stringify(chatForB.data)
+  );
+  const chatForLobby = await waitFor(
+    lobby.events,
+    (entry) => entry.event === "chat" && entry.data.text === "Hello from A",
+    "chat event for lobby client"
+  );
+  check("lobby receives chat too", Boolean(chatForLobby) && chatForLobby.data.boardId === "room-1", JSON.stringify(chatForLobby.data));
+
+  // Board snapshots and chat persist across a relay restart (presence does not need to).
   let persistedTitle = "";
-  for (let attempt = 0; attempt < 50 && persistedTitle !== "Relay Title 2"; attempt += 1) {
+  let persistedChatText = "";
+  for (
+    let attempt = 0;
+    attempt < 50 && (persistedTitle !== "Relay Title 2" || persistedChatText !== "Hello from A");
+    attempt += 1
+  ) {
     try {
       const persisted = JSON.parse(fs.readFileSync(dataFile, "utf8"));
       persistedTitle = String(persisted.boards?.["room-1"]?.data?.title || "");
+      const persistedChat = Array.isArray(persisted.chat?.["room-1"]) ? persisted.chat["room-1"] : [];
+      persistedChatText = String(persistedChat.find((entry) => entry?.text === "Hello from A")?.text || "");
     } catch {}
-    if (persistedTitle !== "Relay Title 2") await new Promise((resolve) => setTimeout(resolve, 200));
+    if (persistedTitle !== "Relay Title 2" || persistedChatText !== "Hello from A") {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
   }
   clientB?.stop();
   lobby?.stop();
@@ -218,11 +252,41 @@ try {
     restoredResponse.ok && restored.data?.title === "Relay Title 2" && restored.updatedAt === 43000,
     `status=${restoredResponse.status} title=${JSON.stringify(restored.data?.title || "")}`
   );
+
+  clientAfterRestart = collectEvents("tab-after-restart");
+  const replayedChat = await waitFor(
+    clientAfterRestart.events,
+    (entry) => entry.event === "chat" && entry.data.text === "Hello from A",
+    "chat replay on room connect after restart"
+  );
+  check(
+    "chat history replays on a fresh room connect after restart",
+    Boolean(replayedChat) && replayedChat.data.boardId === "room-1",
+    JSON.stringify(replayedChat.data)
+  );
+
+  lobbyAfterRestart = collectEvents("tab-lobby-after-restart", null);
+  const replayedLobbyChat = await waitFor(
+    lobbyAfterRestart.events,
+    (entry) => entry.event === "chat" && entry.data.text === "Hello from A",
+    "chat replay on lobby connect after restart"
+  );
+  check(
+    "chat history replays on a fresh lobby connect after restart",
+    Boolean(replayedLobbyChat) && replayedLobbyChat.data.boardId === "room-1",
+    JSON.stringify(replayedLobbyChat.data)
+  );
+  clientAfterRestart?.stop();
+  lobbyAfterRestart?.stop();
+  clientAfterRestart = undefined;
+  lobbyAfterRestart = undefined;
 } catch (error) {
   check(`relay flow completed (${error.message})`, false);
 } finally {
   clientB?.stop();
   lobby?.stop();
+  clientAfterRestart?.stop();
+  lobbyAfterRestart?.stop();
   await stopServer();
   try {
     fs.rmSync(dataFile, { force: true });

@@ -28,6 +28,16 @@ let pendingPoint = null;
 const remotes = new Map();
 let shareMenu = null;
 let shareMenuButton = null;
+let presencePanelEl = null;
+let presenceBodyEl = null;
+let presenceToggleEl = null;
+let presenceCountEl = null;
+let membersEl = null;
+let messagesEl = null;
+let chatFormEl = null;
+let chatInputEl = null;
+let membersSignature = "";
+const chatSeen = new Set();
 
 function hashOf(text) {
   let hash = 0;
@@ -91,6 +101,18 @@ function safeColor(value) {
   return /^#[0-9a-f]{6}$/i.test(value || "") ? value : PALETTE[hashOf(String(value || "")) % PALETTE.length];
 }
 
+function initialsFor(name) {
+  const parts = String(name || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!parts.length) return "?";
+  return parts
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
+}
+
 function viewportRect() {
   return document.getElementById("viewport")?.getBoundingClientRect() || null;
 }
@@ -121,6 +143,7 @@ function removeRemote(id) {
   if (!entry) return;
   entry.el.remove();
   remotes.delete(id);
+  renderMembers();
 }
 
 function upsertRemote(data) {
@@ -180,6 +203,7 @@ function upsertRemote(data) {
     entry.nameEl.style.background = color;
   }
   positionRemote(entry);
+  renderMembers();
 }
 
 function pruneRemotes() {
@@ -187,6 +211,226 @@ function pruneRemotes() {
   for (const [id, entry] of remotes) {
     if (now - entry.updatedAt > CURSOR_TTL_MS) removeRemote(id);
   }
+  renderMembers();
+}
+
+function makeMemberRow(id, name, color, isSelf) {
+  const row = document.createElement("div");
+  row.className = isSelf ? "mn-presence-member is-self" : "mn-presence-member";
+  row.dataset.tab = String(id || "");
+  row.dataset.memberId = String(id || "");
+  const avatar = document.createElement("span");
+  avatar.className = "mn-presence-avatar";
+  avatar.style.background = safeColor(color);
+  avatar.textContent = initialsFor(name);
+  const nameEl = document.createElement("span");
+  nameEl.className = "mn-presence-name";
+  nameEl.textContent = isSelf ? `${name} (You)` : name;
+  const dot = document.createElement("span");
+  dot.className = "mn-presence-dot";
+  dot.style.background = safeColor(color);
+  row.append(avatar, nameEl, dot);
+  return row;
+}
+
+function renderMembers() {
+  if (!membersEl && !presenceCountEl) return;
+  if (presenceCountEl) presenceCountEl.textContent = remotes.size ? String(remotes.size) : "";
+  if (!membersEl) return;
+  const self = selfIdentity();
+  const signature = JSON.stringify([
+    self.name,
+    self.color,
+    [...remotes.entries()].map(([id, entry]) => [id, entry.name, entry.color]),
+  ]);
+  if (signature === membersSignature && membersEl.childElementCount > 0) return;
+  membersSignature = signature;
+  membersEl.replaceChildren(makeMemberRow(clientId, self.name, self.color, true));
+  for (const [id, entry] of remotes) {
+    membersEl.append(makeMemberRow(id, entry.name, entry.color, false));
+  }
+}
+
+function scrollChatToBottom() {
+  if (!messagesEl) return;
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+function appendChat(msg, options = {}) {
+  if (!msg || typeof msg !== "object" || !messagesEl) return false;
+  if (msg.boardId && state.board && msg.boardId !== state.board.id) return false;
+  const text = String(msg.text || "");
+  if (!text.trim()) return false;
+  const id = String(msg.id || "");
+  if (id) {
+    if (chatSeen.has(id)) return false;
+    chatSeen.add(id);
+    while (chatSeen.size > 200) {
+      chatSeen.delete(chatSeen.values().next().value);
+    }
+  }
+  const mine = Boolean(options?.mine) || msg.tab === clientId || msg.clientId === clientId;
+  if (!mine && presenceBodyEl?.hidden) {
+    presenceBodyEl.hidden = false;
+    presenceToggleEl?.setAttribute("aria-expanded", "true");
+  }
+  const name = String(msg.name || "Guest").trim().slice(0, 40) || "Guest";
+  const nearBottom =
+    messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight <= 80;
+  const item = document.createElement("div");
+  item.className = mine ? "mn-chat-message is-mine" : "mn-chat-message";
+  item.dataset.chatMessage = "";
+  item.dataset.authorId = String(msg.tab || msg.clientId || "");
+  const avatar = document.createElement("span");
+  avatar.className = "mn-chat-avatar";
+  avatar.style.background = safeColor(msg.color);
+  avatar.textContent = initialsFor(name);
+  const content = document.createElement("div");
+  content.className = "mn-chat-content";
+  const author = document.createElement("span");
+  author.className = "mn-chat-author";
+  author.textContent = mine ? "You" : name;
+  const textEl = document.createElement("span");
+  textEl.className = "mn-chat-text";
+  textEl.textContent = text;
+  content.append(author, textEl);
+  item.append(avatar, content);
+  messagesEl.append(item);
+  while (messagesEl.childElementCount > 100) {
+    messagesEl.firstElementChild?.remove();
+  }
+  if (mine || nearBottom) scrollChatToBottom();
+  return true;
+}
+
+function handleChatData(data) {
+  if (!data || typeof data !== "object") return;
+  if (data.tab && data.tab === clientId) return;
+  if (data.clientId && data.clientId === clientId) return;
+  if (data.boardId && state.board && data.boardId !== state.board.id) return;
+  appendChat(data);
+}
+
+function transportChat(msg) {
+  try {
+    channel?.postMessage(msg);
+  } catch {
+    /* channel closed */
+  }
+  const relay = relayUrl();
+  if (relay) {
+    if (relayAuthMode === "required" && !relayToken()) return;
+    try {
+      fetch(`${relay}/chat`, {
+        method: "POST",
+        headers: relayHeaders(),
+        body: JSON.stringify(msg),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      /* relay unreachable */
+    }
+    return;
+  }
+  if (bridge.hasWeb && webPresenceReady()) {
+    try {
+      fetch("/api/chat", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-khaoyu-tab": clientId,
+          ...(document.cookie.match(/khaoyu_local_csrf=([^;]+)/)
+            ? { "x-khaoyu-csrf": document.cookie.match(/khaoyu_local_csrf=([^;]+)/)[1] }
+            : {}),
+        },
+        body: JSON.stringify(msg),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      /* web host unreachable */
+    }
+  }
+}
+
+function onChatSubmit(event) {
+  event.preventDefault();
+  if (!chatInputEl || !state.board) return;
+  const text = chatInputEl.value.trim().slice(0, 500);
+  if (!text) return;
+  const { name, color } = selfIdentity();
+  const msg = {
+    kind: "chat",
+    id: `${clientId}-${Date.now()}`,
+    tab: clientId,
+    boardId: state.board.id,
+    name,
+    color,
+    text,
+    ts: Date.now(),
+  };
+  appendChat(msg, { mine: true });
+  transportChat(msg);
+  chatInputEl.value = "";
+  scrollChatToBottom();
+}
+
+function createPresencePanel(viewport) {
+  const panel = document.createElement("aside");
+  panel.className = "mn-presence-panel";
+  panel.dataset.presencePanel = "";
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "mn-presence-head";
+  toggle.dataset.presenceToggle = "";
+  toggle.setAttribute("aria-expanded", "false");
+  const title = document.createElement("span");
+  title.textContent = "Friends";
+  const count = document.createElement("span");
+  count.className = "mn-presence-count";
+  count.dataset.presenceCount = "";
+  count.textContent = "";
+  toggle.append(title, count);
+  const body = document.createElement("div");
+  body.className = "mn-presence-body";
+  body.hidden = true;
+  const members = document.createElement("div");
+  members.className = "mn-presence-members";
+  members.dataset.presenceMembers = "";
+  const messages = document.createElement("div");
+  messages.className = "mn-chat-messages";
+  messages.dataset.chatMessages = "";
+  const form = document.createElement("form");
+  form.className = "mn-chat-form";
+  form.dataset.chatForm = "";
+  const input = document.createElement("input");
+  input.dataset.chatInput = "";
+  input.placeholder = "Message your friends…";
+  input.setAttribute("autocomplete", "off");
+  const send = document.createElement("button");
+  send.type = "submit";
+  send.className = "mn-btn";
+  send.dataset.chatSend = "";
+  send.textContent = "Send";
+  form.append(input, send);
+  body.append(members, messages, form);
+  panel.append(toggle, body);
+  presencePanelEl = panel;
+  presenceBodyEl = body;
+  presenceToggleEl = toggle;
+  presenceCountEl = count;
+  membersEl = members;
+  messagesEl = messages;
+  chatFormEl = form;
+  chatInputEl = input;
+  membersSignature = "";
+  toggle.addEventListener("click", () => {
+    const expanded = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(expanded));
+    body.hidden = !expanded;
+  });
+  form.addEventListener("submit", onChatSubmit);
+  viewport.append(panel);
+  renderMembers();
 }
 
 function transportSend(data) {
@@ -358,6 +602,12 @@ async function onRelayBoard(event) {
 
 // Download a shared board snapshot into the local database. Runs once per board per session;
 // a failed fetch clears the attempt so a later event can retry.
+function bootstrapWantedBoard() {
+  if (!wantedBoardId) return;
+  if ((state.boards || []).some((entry) => entry.id === wantedBoardId)) return;
+  void bootstrapBoard(wantedBoardId);
+}
+
 async function bootstrapBoard(boardId) {
   const relay = relayUrl();
   if (!relay || !boardId || bootstrapAttempted.has(boardId)) return;
@@ -404,6 +654,7 @@ async function relayConnect() {
     relayEvents = new EventSource(url);
     relayEvents.addEventListener("open", () => {
       dispatchPresenceStatus({ mode: "relay", connected: true });
+      bootstrapWantedBoard();
     });
     relayEvents.addEventListener("error", () => {
       dispatchPresenceStatus({ mode: "relay", connected: false });
@@ -416,6 +667,13 @@ async function relayConnect() {
       }
     });
     relayEvents.addEventListener("board", onRelayBoard);
+    relayEvents.addEventListener("chat", (event) => {
+      try {
+        handleChatData(JSON.parse(event.data));
+      } catch {
+        /* malformed chat payload */
+      }
+    });
     queueBoardSnapshot();
   } catch {
     relayEvents = null;
@@ -614,12 +872,20 @@ function connectWebEvents() {
     webEvents = new EventSource(`/api/events?tab=${encodeURIComponent(clientId)}`);
     webEvents.addEventListener("open", () => {
       dispatchPresenceStatus({ mode: "web", connected: true });
+      bootstrapWantedBoard();
     });
     webEvents.addEventListener("presence", (event) => {
       try {
         upsertRemote(JSON.parse(event.data));
       } catch {
         /* malformed presence payload */
+      }
+    });
+    webEvents.addEventListener("chat", (event) => {
+      try {
+        handleChatData(JSON.parse(event.data));
+      } catch {
+        /* malformed chat payload */
       }
     });
     webEvents.addEventListener("error", () => {
@@ -664,17 +930,65 @@ export function initPresence() {
     wantedBoardId = boardId;
     if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
   });
+  // OS deep links arrive through Tauri, not the DOM listener above: record the wanted board
+  // and download it from the relay when this device has never seen it.
+  if (bridge.hasTauri && !bridge.hasWeb) {
+    try {
+      const listen = window.__TAURI__?.event?.listen;
+      if (typeof listen === "function") {
+        const listening = listen("mn:deep-link", (event) => {
+          const boardId = String(event?.payload?.boardId || "");
+          if (!boardId) return;
+          wantedBoardId = boardId;
+          if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
+        });
+        listening?.catch?.(() => {});
+      }
+    } catch {
+      /* Tauri event listen is optional */
+    }
+  }
+  if (bridge.hasTauri) {
+    try {
+      const pending = bridge.takePendingDeepLink();
+      if (pending && typeof pending.then === "function") {
+        pending
+          .then((payload) => {
+            const boardId = String(payload?.boardId || "");
+            if (!boardId) return;
+            wantedBoardId = boardId;
+            if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
+          })
+          .catch(() => {});
+      } else if (pending?.boardId) {
+        wantedBoardId = String(pending.boardId);
+        if (!(state.boards || []).some((entry) => entry.id === wantedBoardId)) {
+          void bootstrapBoard(wantedBoardId);
+        }
+      }
+    } catch {
+      /* pending deep link is optional */
+    }
+  }
 
   const viewport = document.getElementById("viewport");
   if (viewport) {
     layer = document.createElement("div");
     layer.className = "mn-presence-layer";
     viewport.append(layer);
+    createPresencePanel(viewport);
   }
 
   try {
     channel = new BroadcastChannel(CHANNEL_NAME);
-    channel.onmessage = (event) => upsertRemote(event.data);
+    channel.onmessage = (event) => {
+      const data = event.data;
+      if (data?.kind === "chat") {
+        handleChatData(data);
+        return;
+      }
+      upsertRemote(data);
+    };
   } catch {
     channel = null;
   }
@@ -690,6 +1004,11 @@ export function initPresence() {
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   window.addEventListener("beforeunload", sendLeave);
   subscribe((kind) => {
+    if (kind === "board") {
+      chatSeen.clear();
+      messagesEl?.replaceChildren();
+      renderMembers();
+    }
     if (
       (kind === "board" || kind === "geometry") &&
       pendingRemote &&
@@ -721,7 +1040,10 @@ export function initPresence() {
       }
     }
   });
-  window.addEventListener("mn:settings-changed", reconnectRelay);
+  window.addEventListener("mn:settings-changed", () => {
+    reconnectRelay();
+    renderMembers();
+  });
   window.addEventListener("mn:relay-sync-now", () => {
     publishBoardSnapshot({ allowWhileEditing: true });
   });

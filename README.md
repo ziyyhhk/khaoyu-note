@@ -5,18 +5,18 @@ desktop app or a local browser host, stores every board in SQLite, and works wit
 network. There is no server component: the app, the local web host and the MCP server are the whole
 product.
 
-> **0.46.2 local-first release:** the board, the local web host and the MCP server are the supported
+> **0.47.0 local-first release:** the board, the local web host and the MCP server are the supported
 > surface. Local storage supports multiple boards, with **New Board** in the Workspace popover. No
 > account, server connection, sync or share layer exists in this build.
 
 ## Downloads
 
-Version 0.46.2 local-first builds:
+Version 0.47.0 local-first builds:
 
-- Windows: `Khaoyu Note_0.46.2_x64-setup.exe` (NSIS) or `Khaoyu Note_0.46.2_x64_en-US.msi`
-- Linux: `Khaoyu.Note_0.46.2_amd64.deb`, `Khaoyu.Note_0.46.2_amd64.AppImage` or
-  `Khaoyu.Note-0.46.2-1.x86_64.rpm`
-- macOS: `Khaoyu.Note_0.46.2_universal.dmg`
+- Windows: `Khaoyu Note_0.47.0_x64-setup.exe` (NSIS) or `Khaoyu Note_0.47.0_x64_en-US.msi`
+- Linux: `Khaoyu.Note_0.47.0_amd64.deb`, `Khaoyu.Note_0.47.0_amd64.AppImage` or
+  `Khaoyu.Note-0.47.0-1.x86_64.rpm`
+- macOS: `Khaoyu.Note_0.47.0_universal.dmg`
 
 The `Desktop builds` workflow (`.github/workflows/desktop-build.yml`) builds every target on a native
 runner, so x64 and arm64 are produced without cross-compilation:

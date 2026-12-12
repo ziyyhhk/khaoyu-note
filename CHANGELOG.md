@@ -11,6 +11,27 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-12
+
+The Friends panel arrives: see exactly who is on the board right now, chat with them in place,
+and shared boards download reliably when opened from a link — including from a cold start.
+
+### Added
+
+- **Friends panel** on the left of the board: who is here (name, color, online dot), a chat box
+  with per-person avatars, and a headcount badge. It starts collapsed and opens itself when a
+  friend messages you. Chat rides whichever live connection you already use (relay, web host,
+  or same-machine windows) and the relay persists recent chat to disk.
+- **Reliable shared-board opening**: OS deep links (including cold start) now trigger the relay
+  download, and retry automatically once you Join with a relay address — the board then appears
+  in your Workspace list and opens.
+- **Web-host chat**: the local web host relays board chat over its event stream too, with
+  recent history replayed to late joiners.
+
+### Fixed
+
+- The Friends panel no longer covers the canvas: it starts collapsed to a header pill.
+
 ## [0.46.2] - 2026-12-11
 
 ### Fixes
