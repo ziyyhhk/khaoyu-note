@@ -70,10 +70,10 @@ try {
     };
   });
   check(
-    "an unknown board shows a toast and keeps the current board",
+    "an unknown board shows an opening toast and keeps the current board",
     missing.board === setup.target &&
       missing.visible &&
-      missing.message.includes("not in the local database"),
+      missing.message.includes("Opening shared board"),
     JSON.stringify(missing)
   );
 
