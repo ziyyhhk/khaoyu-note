@@ -127,6 +127,43 @@ const badgeCounts = await Promise.all([
 ]);
 check("both pages show a presence count badge", badgeCounts[0] >= 1 && badgeCounts[1] >= 1, badgeCounts.join(","));
 
+// The friends panel is docked on the right edge of the viewport and must not cover the tool
+// rail on the left. Measure page A with the panel expanded so the rect includes its body.
+await ensurePresencePanelOpen(pageA);
+const panelRects = await pageA
+  .evaluate(() => {
+    const rectOf = (selector) => {
+      const el = document.querySelector(selector);
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, width: rect.width, height: rect.height };
+    };
+    return {
+      panel: rectOf("[data-presence-panel]"),
+      rail: rectOf(".mn-toolrail"),
+      innerWidth: window.innerWidth,
+    };
+  })
+  .catch(() => null);
+check(
+  "the friends panel is on the right side of the viewport",
+  Boolean(
+    panelRects?.panel &&
+      panelRects.panel.left > panelRects.innerWidth / 2 &&
+      panelRects.panel.right <= panelRects.innerWidth - 4
+  ),
+  panelRects?.panel
+    ? `panel.left=${Math.round(panelRects.panel.left)} panel.right=${Math.round(panelRects.panel.right)} innerWidth=${panelRects.innerWidth}`
+    : "panel not found"
+);
+check(
+  "the friends panel does not cover the tool rail",
+  Boolean(panelRects?.panel && panelRects?.rail && panelRects.panel.left >= panelRects.rail.right - 2),
+  panelRects?.panel && panelRects?.rail
+    ? `panel.left=${Math.round(panelRects.panel.left)} rail.right=${Math.round(panelRects.rail.right)}`
+    : "panel or tool rail not found"
+);
+
 // Refresh both cursors so neither remote entry expires (5s TTL) before the member assertions.
 await pageA.mouse.move(420, 320, { steps: 8 });
 await pageB.waitForTimeout(900);
