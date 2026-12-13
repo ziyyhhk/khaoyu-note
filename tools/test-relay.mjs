@@ -51,13 +51,13 @@ function waitForExit(child, timeout = 15000) {
   });
 }
 
-function startServer() {
+function startServer(dataFileOverride = dataFile) {
   const args = [];
   if (process.platform === "win32") args.push("--import", pathToFileURL(triggerFile).href);
   args.push(path.join(root, "cloud", "relay.mjs"));
   server = spawn(process.execPath, args, {
     cwd: root,
-    env: { ...process.env, PORT: String(port), RELAY_DATA_FILE: dataFile },
+    env: { ...process.env, PORT: String(port), RELAY_DATA_FILE: dataFileOverride },
     stdio: ["pipe", "pipe", "pipe"],
   });
   server.stdout.on("data", (chunk) => (serverLog += chunk.toString()));
@@ -156,17 +156,31 @@ let clientRoom2;
 let lobbyPresence;
 let clientAfterRestart;
 let lobbyAfterRestart;
+let oversizedClient;
+let freshDataFile = null;
 try {
   await waitForServer();
   check("health responds", true);
+  const health = await (await fetch(`${base}/health`)).json();
+  const config = await (await fetch(`${base}/config`)).json();
+  const firstEpoch = config.epoch;
+  check(
+    "config and health expose the relay epoch",
+    typeof firstEpoch === "string" && firstEpoch.length > 0 && health.ok === true && health.epoch === firstEpoch,
+    JSON.stringify({ configEpoch: config.epoch, healthEpoch: health.epoch })
+  );
+  check("config reports open auth without env", config.auth === "open" && config.googleClientId === "");
   const legacySnapshot = await (await fetch(`${base}/board/legacy`)).json();
   check(
     "old data files without rev load as revision 0",
     legacySnapshot.rev === 0 && legacySnapshot.data?.title === "Legacy Board",
     JSON.stringify({ rev: legacySnapshot.rev, title: legacySnapshot.data?.title })
   );
-  const config = await (await fetch(`${base}/config`)).json();
-  check("config reports open auth without env", config.auth === "open" && config.googleClientId === "");
+  check(
+    "board snapshot exposes the relay epoch",
+    legacySnapshot.epoch === firstEpoch,
+    JSON.stringify({ epoch: legacySnapshot.epoch })
+  );
 
   // A second relay on the same port must fail loudly instead of hanging or crashing obscurely.
   const duplicate = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
@@ -309,6 +323,56 @@ try {
     `${beforeProfileOnly.data.lastSeen} -> ${profileOnly.data.lastSeen}`
   );
 
+  // The heartbeat flag must survive the relay rebuild: receivers use it to avoid refreshing
+  // cursorAt for a stationary friend, and a following real coordinate post must clear it.
+  const heartbeatResponse = await post(
+    "/presence",
+    { tab: "tab-a", boardId: "room-1", name: "AlHeartbeat", color: "#805AD5", heartbeat: true },
+    "tab-a"
+  );
+  check("heartbeat presence post accepted", heartbeatResponse.ok);
+  const heartbeatPresence = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlHeartbeat",
+    "heartbeat presence event"
+  );
+  check(
+    "heartbeat flag reaches the other client",
+    heartbeatPresence.data.heartbeat === true,
+    JSON.stringify(heartbeatPresence.data)
+  );
+  const heartbeatReplayClient = collectEvents("tab-heartbeat-replay");
+  try {
+    const replayedHeartbeat = await waitFor(
+      heartbeatReplayClient.events,
+      (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlHeartbeat",
+      "heartbeat presence replay"
+    );
+    check(
+      "heartbeat flag replays to a late joiner",
+      replayedHeartbeat.data.heartbeat === true,
+      JSON.stringify(replayedHeartbeat.data)
+    );
+  } finally {
+    heartbeatReplayClient.stop();
+  }
+  const afterHeartbeatResponse = await post(
+    "/presence",
+    { tab: "tab-a", boardId: "room-1", name: "AlAfterHeartbeat", color: "#805AD5", x: 124, y: 244 },
+    "tab-a"
+  );
+  check("a real coordinate presence post after a heartbeat is accepted", afterHeartbeatResponse.ok);
+  const afterHeartbeat = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlAfterHeartbeat",
+    "presence event after heartbeat"
+  );
+  check(
+    "a real coordinate post arrives without heartbeat:true",
+    afterHeartbeat.data.heartbeat === undefined && afterHeartbeat.data.x === 124 && afterHeartbeat.data.y === 244,
+    JSON.stringify(afterHeartbeat.data)
+  );
+
   const cursorlessResponse = await post(
     "/presence",
     { tab: "tab-cursorless", boardId: "room-1", name: "NoCursor" },
@@ -410,6 +474,7 @@ try {
   );
   check("board event carries the new version", boardEvent.data.updatedAt === 42000);
   check("board event carries the first revision", boardEvent.data.rev === 1, JSON.stringify(boardEvent.data));
+  check("board event carries the relay epoch", boardEvent.data.epoch === firstEpoch, JSON.stringify(boardEvent.data));
   const boardEventRoom2 = await waitFor(
     clientRoom2.events,
     (entry) => entry.event === "board" && entry.data.boardId === "room-1" && entry.data.updatedAt === 42000,
@@ -453,6 +518,7 @@ try {
     "lobby board replay"
   );
   check("lobby learns existing boards on connect", replayed.data.updatedAt === 42000);
+  check("replayed board meta carries the relay epoch", replayed.data.epoch === firstEpoch, JSON.stringify(replayed.data));
 
   // Revisions: a stale baseRev is rejected with the current revision, then a retry wins.
   const revBefore = await (await fetch(`${base}/board/room-1`)).json();
@@ -629,6 +695,7 @@ try {
     JSON.stringify(roomRemoved.data)
   );
   check("board-delete event carries rev 0", roomRemoved.data.rev === 0, JSON.stringify(roomRemoved.data));
+  check("board-delete event carries the relay epoch", roomRemoved.data.epoch === firstEpoch, JSON.stringify(roomRemoved.data));
   const lobbyRemoved = await waitFor(
     lobbyAfterRestart.events,
     (entry) => entry.event === "board" && entry.data.boardId === "room-1" && entry.data.removed === true,
@@ -698,13 +765,22 @@ try {
     `persisted=${JSON.stringify(persistedBurst)} newest=${JSON.stringify(burstTitle)}`
   );
 
-  // Oversized boards are rejected before a rev is assigned and never replace the old snapshot.
+  // Oversized boards sync live (accepted, broadcast, fetchable) but are skipped by persistence:
+  // after a restart the oversized board is gone while small boards still persist (checked below,
+  // after the SIGTERM flush restart).
+  oversizedClient = collectEvents("tab-oversized-b", "oversized-room");
+  await waitFor(oversizedClient.events, (entry) => entry.event === "ready", "oversized ready event");
   const smallOversizedResponse = await post(
     "/board",
     { tab: "tab-a", boardId: "oversized-room", updatedAt: 47000, data: { id: "oversized-room", title: "Small Before Oversized", cards: [] } },
     "tab-a"
   );
   const smallOversizedBody = await smallOversizedResponse.json();
+  check(
+    "small board before oversized accepted",
+    smallOversizedResponse.ok && typeof smallOversizedBody.rev === "number",
+    JSON.stringify({ status: smallOversizedResponse.status, ...smallOversizedBody })
+  );
   const oversizedResponse = await post(
     "/board",
     {
@@ -718,17 +794,40 @@ try {
   );
   const oversizedBody = await oversizedResponse.json();
   check(
-    "a board over 4 MB is rejected with 413 board-too-large",
-    oversizedResponse.status === 413 && oversizedBody.error === "board-too-large",
+    "a board over 4 MB is accepted with 200 and a new revision",
+    oversizedResponse.status === 200 && oversizedBody.ok === true && oversizedBody.rev === smallOversizedBody.rev + 1,
     JSON.stringify({ status: oversizedResponse.status, ...oversizedBody })
   );
-  const afterOversizedResponse = await fetch(`${base}/board/oversized-room`);
-  const afterOversized = afterOversizedResponse.ok ? await afterOversizedResponse.json() : {};
-  check(
-    "an oversized board keeps the previous snapshot and revision",
-    afterOversizedResponse.ok && afterOversized.data?.title === "Small Before Oversized" && afterOversized.rev === smallOversizedBody.rev,
-    JSON.stringify({ status: afterOversizedResponse.status, rev: afterOversized.rev, expected: smallOversizedBody.rev, title: afterOversized.data?.title })
+  const oversizedEvent = await waitFor(
+    oversizedClient.events,
+    (entry) => entry.event === "board" && entry.data.boardId === "oversized-room" && entry.data.rev === oversizedBody.rev,
+    "oversized board event"
   );
+  check(
+    "second client receives the oversized board event live",
+    Boolean(oversizedEvent) && oversizedEvent.data.updatedAt === 47001 && oversizedEvent.data.epoch === firstEpoch,
+    JSON.stringify(oversizedEvent.data)
+  );
+  const liveOversizedResponse = await fetch(`${base}/board/oversized-room`);
+  const liveOversized = liveOversizedResponse.ok ? await liveOversizedResponse.json() : {};
+  check(
+    "oversized snapshot can be fetched live with the new revision",
+    liveOversizedResponse.ok &&
+      liveOversized.data?.title === "Too Big" &&
+      liveOversized.rev === oversizedBody.rev &&
+      liveOversized.epoch === firstEpoch &&
+      typeof liveOversized.data?.blob === "string" &&
+      liveOversized.data.blob.length > 4 * 1024 * 1024,
+    JSON.stringify({
+      status: liveOversizedResponse.status,
+      rev: liveOversized.rev,
+      expected: oversizedBody.rev,
+      title: liveOversized.data?.title,
+      blobLength: liveOversized.data?.blob?.length || 0,
+    })
+  );
+  oversizedClient.stop();
+  oversizedClient = undefined;
 
   // A debounced write that has not fired yet must be flushed when the relay gets SIGTERM.
   const flushResponse = await post(
@@ -747,12 +846,52 @@ try {
   check("the relay exits with code 0 on SIGTERM", flushExit.code === 0, JSON.stringify(flushExit));
   startServer();
   await waitForServer();
+  const oversizedAfterRestartResponse = await fetch(`${base}/board/oversized-room`);
+  check(
+    "oversized board is not persisted across relay restart",
+    oversizedAfterRestartResponse.status === 404,
+    `status=${oversizedAfterRestartResponse.status}`
+  );
+  const configAfterRestart = await (await fetch(`${base}/config`)).json();
+  const healthAfterRestart = await (await fetch(`${base}/health`)).json();
+  check(
+    "epoch is stable across a restart with the same data file",
+    configAfterRestart.epoch === firstEpoch && healthAfterRestart.epoch === firstEpoch,
+    JSON.stringify({ before: firstEpoch, configEpoch: configAfterRestart.epoch, healthEpoch: healthAfterRestart.epoch })
+  );
   const flushedResponse = await fetch(`${base}/board/flush-room`);
   const flushed = flushedResponse.ok ? await flushedResponse.json() : {};
   check(
     "a board posted right before SIGTERM survives the restart",
     flushedResponse.ok && flushed.data?.title === "Flushed Title",
     `status=${flushedResponse.status} title=${JSON.stringify(flushed.data?.title || "")}`
+  );
+
+  // A fresh data file gets a fresh epoch, so clients reset their revision cache (revisions
+  // restart at 1 on a recreated relay and stale cached revs would otherwise swallow events).
+  freshDataFile = path.join(os.tmpdir(), `khaoyu-relay-fresh-${process.pid}-${Date.now()}.json`);
+  try {
+    fs.rmSync(freshDataFile, { force: true });
+  } catch {}
+  let freshExit;
+  if (process.platform === "win32") {
+    server.stdin.write("shutdown\n");
+    freshExit = await waitForExit(server);
+  } else {
+    freshExit = await stopServer("SIGTERM");
+  }
+  check("the relay exits with code 0 before the fresh-epoch restart", freshExit.code === 0, JSON.stringify(freshExit));
+  startServer(freshDataFile);
+  await waitForServer();
+  const freshConfig = await (await fetch(`${base}/config`)).json();
+  const freshHealth = await (await fetch(`${base}/health`)).json();
+  check(
+    "epoch changes when a fresh data file is used",
+    typeof freshConfig.epoch === "string" &&
+      freshConfig.epoch.length > 0 &&
+      freshConfig.epoch !== firstEpoch &&
+      freshHealth.epoch === freshConfig.epoch,
+    JSON.stringify({ before: firstEpoch, after: freshConfig.epoch, healthEpoch: freshHealth.epoch })
   );
 } catch (error) {
   check(`relay flow completed (${error.message})`, false);
@@ -763,9 +902,13 @@ try {
   lobbyPresence?.stop();
   clientAfterRestart?.stop();
   lobbyAfterRestart?.stop();
+  oversizedClient?.stop();
   await stopServer();
   try {
     fs.rmSync(dataFile, { force: true });
+  } catch {}
+  try {
+    if (freshDataFile) fs.rmSync(freshDataFile, { force: true });
   } catch {}
   try {
     fs.rmSync(triggerFile, { force: true });

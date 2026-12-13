@@ -19,6 +19,14 @@ const DATA_FILE =
 const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 const PRESENCE_TTL_MS = 120_000;
 
+// Relay epoch: persisted in the data file so clients can tell a recreated relay (revisions
+// restarted at 1) from the same relay continuing. A missing epoch gets a fresh one on load and
+// is written back on the next persist.
+function newRelayEpoch() {
+  return typeof crypto.randomUUID === "function" ? crypto.randomUUID() : crypto.randomBytes(16).toString("hex");
+}
+let relayEpoch = newRelayEpoch();
+
 const rooms = new Map(); // boardId -> { clients:Set, board:{data,rev,updatedAt}|null, chat:Array }
 const presenceByTab = new Map(); // tab -> { tab, boardId, name, color, avatar, x, y, lastSeen }
 const lobbyClients = new Set(); // tabbed clients with no board room: they hear about every board
@@ -38,10 +46,14 @@ function roomFor(boardId) {
 
 // Board snapshots and recent chat persist to disk so a restart does not lose shared boards.
 // Presence and sessions stay in memory only. A missing or corrupt data file is ignored silently,
-// and older files that only carry boards load unchanged.
+// and older files that only carry boards load unchanged. Older files without an epoch keep the
+// fresh epoch generated at startup, which the next persist writes back to disk.
 function loadPersistedBoards() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    if (typeof parsed?.epoch === "string" && parsed.epoch.trim()) {
+      relayEpoch = parsed.epoch.trim();
+    }
     const boards = parsed?.boards;
     if (boards && typeof boards === "object") {
       for (const [boardId, snapshot] of Object.entries(boards)) {
@@ -105,7 +117,7 @@ function buildPersistPayload() {
     }
     boards[boardId] = { updatedAt: room.board.updatedAt, rev: room.board.rev || 0, data: room.board.data };
   }
-  return JSON.stringify({ boards, chat });
+  return JSON.stringify({ epoch: relayEpoch, boards, chat });
 }
 
 async function persistBoards() {
@@ -223,7 +235,7 @@ function replayPresence(client) {
 function replayBoardMeta(client) {
   for (const [boardId, room] of rooms) {
     if (!room.board) continue;
-    writeEvent(client, "board", { boardId, rev: room.board.rev || 0, updatedAt: room.board.updatedAt });
+    writeEvent(client, "board", { boardId, rev: room.board.rev || 0, updatedAt: room.board.updatedAt, epoch: relayEpoch });
   }
 }
 
@@ -282,11 +294,11 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     if (request.method === "GET" && url.pathname === "/config") {
-      sendJson(response, 200, { googleClientId: GOOGLE_CLIENT_ID, auth: GOOGLE_CLIENT_ID ? "google" : RELAY_TOKEN ? "token" : "open" });
+      sendJson(response, 200, { googleClientId: GOOGLE_CLIENT_ID, auth: GOOGLE_CLIENT_ID ? "google" : RELAY_TOKEN ? "token" : "open", epoch: relayEpoch });
       return;
     }
     if (request.method === "GET" && url.pathname === "/health") {
-      sendJson(response, 200, { ok: true });
+      sendJson(response, 200, { ok: true, epoch: relayEpoch });
       return;
     }
     if (request.method === "POST" && url.pathname === "/auth/google") {
@@ -371,7 +383,8 @@ const server = http.createServer(async (request, response) => {
         broadcastAll("presence", { tab, boardId, left: true });
       } else {
         // Heartbeats may carry profile fields only: an idle tab still refreshes lastSeen so it is
-        // not pruned, and an existing entry keeps its last cursor.
+        // not pruned, and an existing entry keeps its last cursor. The heartbeat flag itself is
+        // preserved (below) so receivers do not refresh their cursor timestamp for it.
         const hasX = body.x !== undefined && body.x !== null && body.x !== "";
         const hasY = body.y !== undefined && body.y !== null && body.y !== "";
         let x;
@@ -397,6 +410,7 @@ const server = http.createServer(async (request, response) => {
           avatar,
           lastSeen: Date.now(),
         };
+        if (body.heartbeat === true) data.heartbeat = true;
         if (hasX || hasY) {
           data.x = x;
           data.y = y;
@@ -424,17 +438,15 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 400, { error: "boardId and board data required" });
         return;
       }
-      // Reject before the revision is assigned so an oversized board never replaces the snapshot
-      // that persistBoards would refuse to write anyway.
-      let serialized;
+      // Oversized snapshots still sync live: readBody already bounds the request body, so the
+      // revision and broadcast go out as usual and only disk persistence skips them (see
+      // buildPersistPayload, which keeps its own warning for the same board).
+      let isOversized = false;
       try {
-        serialized = JSON.stringify(body.data);
+        const serialized = JSON.stringify(body.data);
+        isOversized = serialized !== undefined && Buffer.byteLength(serialized, "utf8") > MAX_SNAPSHOT_BYTES;
       } catch {
-        serialized = undefined;
-      }
-      if (serialized === undefined || Buffer.byteLength(serialized, "utf8") > MAX_SNAPSHOT_BYTES) {
-        sendJson(response, 413, { error: "board-too-large" });
-        return;
+        isOversized = false;
       }
       const room = roomFor(boardId);
       const baseRev = body.baseRev;
@@ -445,7 +457,10 @@ const server = http.createServer(async (request, response) => {
       const rev = (room.board?.rev || 0) + 1;
       room.board = { data: body.data, rev, updatedAt };
       schedulePersist();
-      broadcastAll("board", { boardId, rev, updatedAt }, tab);
+      if (isOversized) {
+        console.log(`Board ${boardId} exceeds 4 MB: live-only (syncing live, not persisted)`);
+      }
+      broadcastAll("board", { boardId, rev, updatedAt, epoch: relayEpoch }, tab);
       sendJson(response, 200, { ok: true, rev });
       return;
     }
@@ -463,7 +478,7 @@ const server = http.createServer(async (request, response) => {
         room.chat = [];
       }
       schedulePersist();
-      const removed = { boardId, rev: 0, removed: true };
+      const removed = { boardId, rev: 0, removed: true, epoch: relayEpoch };
       broadcastAll("board", removed, tab);
       sendJson(response, 200, { ok: true });
       return;
@@ -506,13 +521,14 @@ const server = http.createServer(async (request, response) => {
     if (request.method === "GET" && boardMatch) {
       const room = rooms.get(decodeURIComponent(boardMatch[1]));
       if (!room?.board) {
-        sendJson(response, 404, { error: "No shared snapshot yet" });
+        sendJson(response, 404, { error: "No shared snapshot yet", epoch: relayEpoch });
         return;
       }
       sendJson(response, 200, {
         boardId: decodeURIComponent(boardMatch[1]),
         rev: room.board.rev || 0,
         updatedAt: room.board.updatedAt,
+        epoch: relayEpoch,
         data: room.board.data,
       });
       return;

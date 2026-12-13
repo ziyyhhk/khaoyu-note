@@ -1709,6 +1709,9 @@ async function handlePresence(request, response) {
         : "";
     const existing = presenceByTab.get(tab);
     const data = { tab, boardId, name: String(body.name || "Guest").slice(0, 40), color, avatar };
+    // Preserve the heartbeat flag so receivers do not treat a membership refresh as cursor
+    // movement (real coordinate posts clear it by omitting it).
+    if (body.heartbeat === true) data.heartbeat = true;
     if (hasX || hasY) {
       data.x = x;
       data.y = y;

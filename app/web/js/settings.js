@@ -1465,7 +1465,13 @@ function paintRelayStatus() {
     stateValue = "err";
     title = syncTestState.text;
   } else if (!address) {
-    // No address configured: keep the explicit baseline instead of a relay state.
+    // No address configured: a disconnected relay is simply not connected,
+    // never "Connecting…". Other cases keep the explicit baseline.
+    if (relayConnected === false) {
+      text = t("account.syncNotConnected", "Not connected");
+      stateValue = "";
+      syncBaseline = { text, state: "" };
+    }
   } else if (relayConnected === false) {
     text = t("account.syncConnecting", "Connecting…");
     stateValue = "warn";
@@ -1908,15 +1914,38 @@ function renderLocalProfilePage(content) {
     }
   });
   disconnectButton.addEventListener("click", async () => {
+    // Clear the local relay state first so the settings-changed broadcast below
+    // (which makes presence tear down its relay connection) already sees an
+    // empty address and token, and no synchronous repaint can resurrect the
+    // old address from the input.
+    syncInput.value = "";
+    try {
+      localStorage.removeItem("ky.relayToken");
+    } catch {
+      /* storage unavailable */
+    }
+    clearTestResult();
+    relayConnected = false;
+    setSyncStatus(syncNotConnectedText);
+    setValue("syncUrl", "", false);
+    let stopped = false;
     try {
       const bridge = await import("./bridge.js");
       await bridge.stopHostRelay();
+      stopped = true;
     } catch {
       // Ignore errors when stopping the relay.
     }
-    clearTestResult();
-    setValue("syncUrl", "", false);
+    if (stopped) {
+      hostRelayState.running = false;
+      hostRelayState.url = "";
+      hostRelayState.error = "";
+    }
+    // A host-relay-status event delivered while the stop was in flight may
+    // have repainted or reseeded the address; disconnect wins.
     syncInput.value = "";
+    if (String(settings.syncUrl || "").trim()) setValue("syncUrl", "", false);
+    relayConnected = false;
     setSyncStatus(syncNotConnectedText);
   });
   syncNowButton.addEventListener("click", () => {

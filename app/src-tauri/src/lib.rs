@@ -2335,7 +2335,15 @@ fn relay_exit_error(status: ExitStatus, health_ok: bool) -> String {
 /// Write the bundled relay into the app data folder and start it. Shared by the first start and
 /// every supervised restart so both use the same port, environment and readiness check.
 fn spawn_relay_child(app: &tauri::AppHandle) -> Result<Child, String> {
-    let relay_path = root_dir(app)?.join("relay.mjs");
+    let root = root_dir(app)?;
+    let relay_path = root.join("relay.mjs");
+    // Pin the relay's board snapshots to a named file in the stable app data folder instead of
+    // relying on relay.mjs's default of "relay-data.json beside this file", so persistence does
+    // not depend on where the relay script itself is written.
+    let relay_data_path = root.join("relay-data.json");
+    if let Some(parent) = relay_data_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     let should_write = fs::read_to_string(&relay_path)
         .map(|existing| existing != RELAY_SOURCE)
         .unwrap_or(true);
@@ -2346,6 +2354,7 @@ fn spawn_relay_child(app: &tauri::AppHandle) -> Result<Child, String> {
     command
         .arg(&relay_path)
         .env("PORT", RELAY_PORT.to_string())
+        .env("RELAY_DATA_FILE", &relay_data_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
