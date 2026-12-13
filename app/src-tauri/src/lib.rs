@@ -2308,7 +2308,11 @@ fn relay_health_ok() -> bool {
     let status_ok = response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200");
     let body_ok = response
         .split_once("\r\n\r\n")
-        .map(|(_, body)| body.split_whitespace().collect::<String>().contains("\"ok\":true"))
+        .map(|(_, body)| {
+            body.split_whitespace()
+                .collect::<String>()
+                .contains("\"ok\":true")
+        })
         .unwrap_or(false);
     status_ok && body_ok
 }
