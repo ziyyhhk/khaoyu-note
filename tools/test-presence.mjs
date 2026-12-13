@@ -1,11 +1,59 @@
 // Live presence over same-origin windows (BroadcastChannel path used by the static preview and
 // the desktop app): a cursor moved in one page appears, labeled, in the other page on the same
-// board. The web-host SSE path is covered by tools/test-web-live.mjs.
+// board. The web-host SSE path is covered by tools/test-web-live.mjs. The live board-sync checks
+// at the end also use a local relay, started here so the earlier window-local checks stay as-is.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const url = process.argv[2] || "http://127.0.0.1:1430/";
 const results = [];
 const errors = [];
+
+// A throwaway relay on a free port: the board-sync section at the end points both pages at it
+// through ky.settings.syncUrl. It is not configured until then, so the checks above keep using
+// the window-local BroadcastChannel path.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const relayPort = await new Promise((resolve, reject) => {
+  const probe = net.createServer();
+  probe.once("error", reject);
+  probe.listen(0, "127.0.0.1", () => {
+    const chosen = probe.address().port;
+    probe.close(() => resolve(chosen));
+  });
+});
+const relayBase = `http://127.0.0.1:${relayPort}`;
+const relayDataFile = path.join(os.tmpdir(), `khaoyu-presence-relay-${process.pid}-${Date.now()}.json`);
+const relay = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
+  cwd: root,
+  env: { ...process.env, PORT: String(relayPort), RELAY_DATA_FILE: relayDataFile },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let relayLog = "";
+relay.stdout.on("data", (chunk) => (relayLog += chunk.toString()));
+relay.stderr.on("data", (chunk) => (relayLog += chunk.toString()));
+process.on("exit", () => {
+  try {
+    relay.kill();
+  } catch {}
+});
+
+async function waitForRelay() {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      const response = await fetch(`${relayBase}/health`);
+      if (response.ok) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`relay did not start:\n${relayLog}`);
+}
+
+await waitForRelay();
 
 function check(name, condition, detail = "") {
   results.push({ name, ok: Boolean(condition) });
@@ -26,7 +74,12 @@ for (const page of [pageA, pageB]) {
 }
 
 check("both pages offer the share button", (await pageA.locator("#share-btn").count()) === 1 && (await pageB.locator("#share-btn").count()) === 1);
-check("no remote cursors before anyone moves", (await pageB.locator(".mn-remote-cursor").count()) === 0);
+// Profile-only presence keeps an idle member listed, which creates a hidden cursor element; the
+// check is that no cursor is actually shown before anyone moves.
+check(
+  "no remote cursors before anyone moves",
+  (await pageB.locator(".mn-remote-cursor:not([hidden])").count()) === 0
+);
 
 await pageA.mouse.move(420, 320, { steps: 8 });
 await pageB.waitForTimeout(900);
@@ -356,7 +409,8 @@ check(
 );
 
 // Idle retention: B announces itself on A, then B's mouse stays still. Heartbeats must keep
-// B in A's members list (~30s retention) while B's cursor on A hides after ~6s idle.
+// B in A's members list (members live 120s) while B's cursor on A hides after 6s idle. The wait
+// is 15s so both the 6s cursor expiry and a much longer idle window are covered in one pass.
 await ensurePresencePanelOpen(pageA);
 await pageB.mouse.move(560, 380, { steps: 8 });
 await pageA.waitForTimeout(800);
@@ -377,7 +431,7 @@ const remoteMemberLabel =
   "Guest";
 // From here until the idle assertions: do not move page B's mouse (or click on B), or the
 // idle window resets.
-await pageA.waitForTimeout(7000);
+await pageA.waitForTimeout(15000);
 let idleRetentionPollOk = false;
 try {
   await pageA.waitForFunction(
@@ -495,9 +549,206 @@ check(
   `row=${avatarRowOnA.rowText} :: src=${avatarRowOnA.src}`
 );
 
+// ------------------------------------------------------- live board sync on a relay
+// Shared-board snapshots now publish continuously (even while a card is being edited) and the
+// relay orders them by server-assigned revisions. Point both pages at the local relay only now,
+// then drive the normal UI on B and assert A's DOM catches up inside a latency budget.
+async function enableRelay(page) {
+  await page.evaluate((relayUrl) => {
+    let settings = {};
+    try {
+      settings = JSON.parse(localStorage.getItem("ky.settings") || "{}") || {};
+    } catch {}
+    settings.syncUrl = relayUrl;
+    localStorage.setItem("ky.settings", JSON.stringify(settings));
+    window.dispatchEvent(new CustomEvent("mn:settings-changed"));
+  }, relayBase);
+}
+
+const syncBoardId = await pageA.evaluate(async () => (await import("/js/store.js")).state.board?.id || "");
+const boardOnB = await pageB.evaluate(async () => (await import("/js/store.js")).state.board?.id || "");
+if (syncBoardId && boardOnB !== syncBoardId) {
+  await pageB.evaluate(async (id) => {
+    await (await import("/js/store.js")).openBoard(id);
+  }, syncBoardId);
+  await pageB.waitForTimeout(600);
+}
+await enableRelay(pageA);
+await enableRelay(pageB);
+// Wait until the relay holds this board's snapshot: that proves the relay path is live before
+// the latency checks start (each check below has its own tight budget).
+let relayHasSnapshot = false;
+for (let attempt = 0; attempt < 50 && !relayHasSnapshot; attempt += 1) {
+  try {
+    relayHasSnapshot = (
+      await fetch(`${relayBase}/board/${encodeURIComponent(syncBoardId)}`)
+    ).ok;
+  } catch {}
+  if (!relayHasSnapshot) await new Promise((resolve) => setTimeout(resolve, 100));
+}
+check("both pages sync the shared board through the relay", relayHasSnapshot, `board=${syncBoardId}`);
+await pageA.waitForTimeout(1000);
+
+// 1. A card created through B's normal UI (tool rail) appears on A inside 1200ms.
+const cardsOnA = await pageA.locator(".mn-card").count();
+const placementStart = Date.now();
+await pageB.locator('.mn-tool[data-tool="note"]').click();
+let placementSeen = false;
+try {
+  await pageA.waitForFunction(
+    (before) => document.querySelectorAll(".mn-card").length > before,
+    cardsOnA,
+    { timeout: 1200 }
+  );
+  placementSeen = true;
+} catch {}
+const placementMs = Date.now() - placementStart;
+const placedCardId = await pageB.evaluate(async () => {
+  const selected = document.querySelector(".mn-card.is-selected")?.dataset.id;
+  if (selected) return selected;
+  const store = await import("/js/store.js");
+  const cards = store.state.board?.cards || [];
+  return cards[cards.length - 1]?.id || "";
+});
+check("page A sees a card placed on page B within 1200ms", placementSeen, `${placementMs}ms`);
+
+// 2. Typing in B's open note editor reaches A inside 1500ms, while B keeps editing.
+const cardSelector = placedCardId ? `.mn-card[data-id="${placedCardId}"]` : '.mn-card[data-type="note"]';
+const fieldSelector = `${cardSelector} [data-field="text"]`;
+await pageB.locator(fieldSelector).last().click();
+await pageB
+  .waitForFunction(
+    (selector) => Boolean([...document.querySelectorAll(selector)].at(-1)?.isContentEditable),
+    fieldSelector,
+    { timeout: 2000 }
+  )
+  .catch(() => {});
+const typedText = `remote typing ${Date.now()}`;
+const typingStart = Date.now();
+await pageB.keyboard.type(typedText);
+let typingSeen = false;
+try {
+  await pageA.waitForFunction(
+    (text) =>
+      [...document.querySelectorAll('.mn-card [data-field="text"]')].some((el) =>
+        (el.innerText || "").includes(text)
+      ),
+    typedText,
+    { timeout: 1500 }
+  );
+  typingSeen = true;
+} catch {}
+const typingMs = Date.now() - typingStart;
+const editorOpen = await pageB.evaluate(async (selector) => {
+  const store = await import("/js/store.js");
+  const field = [...document.querySelectorAll(selector)].at(-1);
+  return Boolean(store.state.editing && field?.isContentEditable);
+}, fieldSelector);
+check(
+  "page A sees page B's typing within 1500ms while B's editor stays open",
+  typingSeen && editorOpen,
+  `${typingMs}ms editorOpen=${editorOpen}`
+);
+
+// 3. Chat is not wiped when the board changes: send a message, then create a card.
+const chatText = `chat survives board edits ${Date.now()}`;
+try {
+  await sendPresenceChat(pageA, chatText);
+} catch {}
+const chatOnA = await waitForChatText(pageA, chatText);
+const chatOnB = await waitForChatText(pageB, chatText);
+const cardsBeforeChatEdit = await pageA.locator(".mn-card").count();
+await pageB.locator('.mn-tool[data-tool="note"]').click();
+try {
+  await pageA.waitForFunction(
+    (before) => document.querySelectorAll(".mn-card").length > before,
+    cardsBeforeChatEdit,
+    { timeout: 3000 }
+  );
+} catch {}
+const chatAfterEditA = await presenceChatItem(pageA, chatText);
+const chatAfterEditB = await presenceChatItem(pageB, chatText);
+check(
+  "chat survives a board edit on both pages",
+  Boolean(chatOnA && chatOnB && chatAfterEditA && chatAfterEditB),
+  `A=${Boolean(chatAfterEditA)} B=${Boolean(chatAfterEditB)}`
+);
+
+// 4. A board created on B (with one card of content) shows up in A's board list within 5s, and B
+// stays listed as a member while sitting on that different board.
+let newBoardId = "";
+try {
+  await pageB.locator("#template-btn").click();
+  await pageB.waitForTimeout(400);
+  await pageB.locator("[data-local-new-board]").click();
+  const previousId = syncBoardId;
+  await pageB.waitForFunction(
+    async (oldId) => (await import("/js/store.js")).state.board?.id !== oldId,
+    previousId,
+    { timeout: 3000 }
+  );
+  newBoardId = await pageB.evaluate(async () => (await import("/js/store.js")).state.board?.id || "");
+  await pageB.locator('.mn-tool[data-tool="note"]').click();
+  await pageB.waitForTimeout(400);
+} catch {}
+let newBoardListed = false;
+const newBoardWaitStart = Date.now();
+try {
+  await pageA.waitForFunction(
+    async (id) => ((await import("/js/store.js")).state.boards || []).some((board) => board.id === id),
+    newBoardId,
+    { timeout: 5000 }
+  );
+  newBoardListed = true;
+} catch {}
+const newBoardMs = Date.now() - newBoardWaitStart;
+check(
+  "page A's board list gains page B's new board within 5s",
+  Boolean(newBoardId) && newBoardListed,
+  `${newBoardMs}ms board=${newBoardId}`
+);
+let newBoardInPopover = false;
+try {
+  await pageA.locator("#template-btn").click();
+  await pageA.waitForTimeout(400);
+  newBoardInPopover =
+    Boolean(newBoardId) &&
+    (await pageA.locator(`.mn-workspace-popover [data-local-board="${newBoardId}"]`).count()) > 0;
+} catch {}
+let memberAcrossBoards = false;
+try {
+  await pageA.waitForFunction(
+    () => {
+      const el = document.querySelector("[data-presence-members]");
+      if (!el) return false;
+      const nested = el.firstElementChild?.children?.length || 0;
+      const lines = (el.innerText || el.textContent || "")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      // The profile name is shared through localStorage, so both windows show the same name:
+      // assert a self row plus the remote row instead of matching a specific label.
+      return el.children.length >= 2 || nested >= 2 || lines.length >= 2;
+    },
+    null,
+    { timeout: 3000 }
+  );
+  memberAcrossBoards = true;
+} catch {}
+check(
+  "page A still lists page B as a member while B is on another board",
+  newBoardInPopover && memberAcrossBoards,
+  `popover=${newBoardInPopover} members=${memberAcrossBoards}`
+);
+
 check("no runtime errors", errors.length === 0, errors.join(" | ").slice(0, 200));
 
 await browser.close();
+relay.kill();
+await new Promise((resolve) => setTimeout(resolve, 300));
+try {
+  fs.rmSync(relayDataFile, { force: true });
+} catch {}
 const failed = results.filter((entry) => !entry.ok).length;
 console.log(`\n${results.length - failed}/${results.length} checks passed`);
 process.exit(failed ? 1 : 0);

@@ -4,7 +4,7 @@ import { captureSelectionForTemplate } from "./actions.js";
 import { icon } from "./icons.js";
 import { t } from "./i18n.js";
 import { createCard, layoutColumns, newBoardDoc, uid, visibleCards, welcomeBoard } from "./model.js";
-import { checkpoint, markDirty, notify, state } from "./store.js";
+import { checkpoint, markBoardOwned, markDirty, notify, state } from "./store.js";
 
 const PROTECTED_TEMPLATE_IDS = new Set(["blank"]);
 const CUSTOM_TEMPLATES_KEY = "ky.templates.custom";
@@ -120,6 +120,7 @@ function todoItems(items) {
 function starter(title, buildCards) {
   return () => {
     const doc = newBoardDoc(title);
+    markBoardOwned(doc.id);
     let z = 0;
     const add = (type, x, y, extra = {}) => {
       const card = createCard(type, x, y, extra);

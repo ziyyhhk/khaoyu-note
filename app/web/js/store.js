@@ -1,7 +1,7 @@
 // Application state, undo history and persistence scheduling.
 
 import * as bridge from "./bridge.js";
-import { createCard, layoutColumns, migrateLegacyKanban, newBoardDoc, uid, welcomeBoard } from "./model.js";
+import { createCard, getCard, layoutColumns, migrateLegacyKanban, newBoardDoc, uid, welcomeBoard } from "./model.js";
 import { applyTheme as applyDocumentTheme, readStoredTheme, storeTheme } from "./theme.js";
 
 export const state = {
@@ -190,12 +190,16 @@ export function scheduleSave() {
   }
   state.saveState = "saving";
   notify("save");
-  const pending = saveTimer;
-  clearTimeout(saveTimer);
   // Both remote team boards and browser-localStorage boards save on a short throttle even while the
   // user keeps typing. Keep an already scheduled save instead of resetting it on every keystroke.
-  if (bridge.hasWeb && pending) return;
-  saveTimer = setTimeout(saveNow, IDLE_SAVE_MS);
+  // Returning before clearTimeout matters: clearing the pending timer and then returning would
+  // leave no save scheduled at all, so the board would stay dirty until blur or a board switch.
+  if (bridge.hasWeb && saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = 0;
+    saveNow();
+  }, IDLE_SAVE_MS);
 }
 
 function autoSaveEnabled() {
@@ -272,7 +276,10 @@ export async function saveNow() {
   if (saveInFlight) {
     // A change arrived while a save was running; retry shortly instead of dropping it.
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveNow, 500);
+    saveTimer = setTimeout(() => {
+      saveTimer = 0;
+      saveNow();
+    }, 500);
     return;
   }
   saveInFlight = true;
@@ -324,6 +331,11 @@ export async function saveNow() {
   }
 }
 
+// Lets panels (and tests) know a write is still running before they close, reload or export.
+export function isSaveInFlight() {
+  return saveInFlight;
+}
+
 /// Resolve a write conflict without losing either version: load the newer document from disk,
 /// or keep the local document as a separate board.
 export async function resolveSaveConflict(mode, conflictOverride = null) {
@@ -350,6 +362,7 @@ export async function resolveSaveConflict(mode, conflictOverride = null) {
     local.trash = [];
     try {
       await bridge.saveBoard(local.id, JSON.stringify(local), null);
+      markBoardOwned(local.id);
     } catch (error) {
       console.error("[store] could not save the conflict copy", error);
       state.saveState = "error";
@@ -376,6 +389,49 @@ export async function resolveSaveConflict(mode, conflictOverride = null) {
   await openBoard(conflict.boardId, { flush: false });
 }
 
+// ------------------------------------------------------------- remote sync
+
+// Id of the card whose editor is open, or "" when nothing is being edited. The presence layer
+// uses it to keep in-progress text alive when a remote board snapshot arrives.
+export function editingCardId() {
+  return state.editing?.id || "";
+}
+
+export function boardSnapshotUpdatedAt() {
+  return Number(state.board?.updatedAt) || 0;
+}
+
+/// Apply a board document received from the relay (or another window). While a card is being
+/// edited its local version wins over the incoming one, so keystrokes that have not been saved
+/// yet are not thrown away by an incoming snapshot. The base revision is cleared because the
+/// merged document no longer matches the revision the relay just sent; the relay revision layer
+/// is the shared-board consistency model, so the next local save must not raise a false conflict.
+export async function applyRemoteBoard(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  if (!state.board || data.id !== state.board.id) return false;
+  const editingId = editingCardId();
+  if (editingId && Array.isArray(data.cards)) {
+    const localCard = getCard(state.board, editingId);
+    const incomingCard = getCard(data, editingId);
+    if (localCard && incomingCard) {
+      const preserved = JSON.parse(JSON.stringify(localCard));
+      const index = data.cards.indexOf(incomingCard);
+      if (index >= 0) data.cards[index] = preserved;
+      if (JSON.stringify(preserved) !== JSON.stringify(incomingCard)) state.dirty = true;
+    }
+  }
+  state.board = data;
+  state.baseUpdatedAt = null;
+  // The remote document replaced the local timeline: undo must not restore a pre-merge board and
+  // republish it over the friend's applied change.
+  history.past.length = 0;
+  history.future.length = 0;
+  notify("board");
+  notify("view");
+  notify("history");
+  return true;
+}
+
 // ------------------------------------------------------------------ boards
 
 export async function refreshBoards() {
@@ -387,6 +443,38 @@ export async function refreshBoards() {
 export function firstOpenableBoard() {
   const roots = state.boards.filter((board) => !board.parentId && !board.trashedAt);
   return roots.find((board) => !board.archivedAt) || roots[0] || state.boards.find((board) => !board.trashedAt) || null;
+}
+
+// ------------------------------------------------------------ board ownership
+
+// Boards created on this device are tagged so presence can tell them apart from boards that were
+// downloaded or opened from somewhere else. The list is per browser, stored as a JSON array.
+const OWNED_BOARDS_KEY = "ky.ownedBoards";
+
+function readOwnedBoards() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(OWNED_BOARDS_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string" && id) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markBoardOwned(id) {
+  if (!id) return;
+  try {
+    const owned = readOwnedBoards();
+    if (owned.includes(id)) return;
+    owned.push(id);
+    localStorage.setItem(OWNED_BOARDS_KEY, JSON.stringify(owned));
+  } catch {
+    /* private mode */
+  }
+}
+
+export function isBoardOwned(id) {
+  if (!id) return false;
+  return readOwnedBoards().includes(id);
 }
 
 function applyTheme(theme) {
@@ -402,7 +490,12 @@ export function setTheme(theme) {
   applyTheme(theme);
 }
 
+// Every openBoard call gets a generation. Async work checks it after each await so a slower,
+// older load can never overwrite the board the user clicked last.
+let openBoardGeneration = 0;
+
 export async function openBoard(id, { flush = true } = {}) {
+  const generation = ++openBoardGeneration;
   if (state.conflict) {
     // A conflict is unresolved; do not abandon the unsaved local version silently.
     dispatchConflict(state.conflict);
@@ -411,6 +504,7 @@ export async function openBoard(id, { flush = true } = {}) {
   if (flush && state.board && state.board.id !== id) {
     // Flush pending edits so the board we leave is consistent on disk (and visible to panels).
     await saveNow();
+    if (generation !== openBoardGeneration) return null;
     if (state.conflict) {
       dispatchConflict(state.conflict);
       return null;
@@ -425,6 +519,7 @@ export async function openBoard(id, { flush = true } = {}) {
     }
   }
   const raw = await bridge.loadBoard(id);
+  if (generation !== openBoardGeneration) return null;
   let doc = null;
   if (raw) {
     try {
@@ -477,6 +572,7 @@ export async function openBoard(id, { flush = true } = {}) {
   notify("history");
   state.viewDirty = false;
   await refreshBoards();
+  if (generation !== openBoardGeneration) return null;
   return doc;
 }
 
@@ -497,10 +593,12 @@ export async function createBoard(title = "Untitled board", { withWelcome = fals
       child.cards.push(childHeading, childNote);
       child.view = { x: 40, y: -10, zoom: 1 };
       await bridge.saveBoard(child.id, JSON.stringify(child));
+      markBoardOwned(child.id);
       boardCard.boardId = child.id;
     }
   }
   await bridge.saveBoard(doc.id, JSON.stringify(doc), null);
+  markBoardOwned(doc.id);
   state.board = doc;
   state.selection = new Set();
   state.editing = null;

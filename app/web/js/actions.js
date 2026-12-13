@@ -7,6 +7,7 @@ import { refreshCard } from "./render.js";
 import { createCard, columnChildren, getCard, layoutColumns, maxZ, MIN_SIZES, newBoardDoc, uid } from "./model.js";
 import {
   checkpoint,
+  markBoardOwned,
   markDirty,
   openBoard,
   refreshBoards,
@@ -740,6 +741,7 @@ export async function convertColumnToBoard(id) {
     }));
   try {
     await bridge.saveBoard(doc.id, JSON.stringify(doc), null);
+    markBoardOwned(doc.id);
   } catch {
     window.dispatchEvent(
       new CustomEvent("mn:toast", { detail: { message: "Could not create the board." } })
@@ -1006,6 +1008,7 @@ export async function downloadCardAsset(card) {
 export async function createNestedBoardCard(at) {
   const doc = newBoardDoc("New board", state.board ? state.board.id : null);
   await bridge.saveBoard(doc.id, JSON.stringify(doc), null);
+  markBoardOwned(doc.id);
   const card = addCard("board", at.x, at.y, { boardId: doc.id, title: doc.title });
   await refreshBoards();
   return card;

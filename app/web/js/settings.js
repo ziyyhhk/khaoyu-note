@@ -269,6 +269,9 @@ export function applyGlobalSettings() {
 
 export function closeSettingsPage() {
   if (!overlay) return;
+  window.clearTimeout(searchTimer);
+  searchTimer = 0;
+  window.removeEventListener("keydown", onKeyDown, true);
   overlay.remove();
   overlay = null;
 }
@@ -881,6 +884,7 @@ async function loadPath() {
 // ------------------------------------------------------------------ render
 
 function renderNav() {
+  if (!overlay) return;
   const nav = overlay.querySelector('[data-role="nav"]');
   if (!nav) return;
   nav.innerHTML = "";
@@ -1403,6 +1407,163 @@ async function signInWithGoogle(syncInput, showStatus) {
   }
 }
 
+// ------------------------------------------------------------- relay status
+// The desktop host supervises its LAN relay: `host-relay-status` Tauri events and the
+// `host_relay_status` command report whether it runs, its address, restarts and errors.
+// Presence also reports its SSE connection through the `mn:relay-status` DOM event.
+// Every Tauri access is optional so the browser preview keeps working.
+const hostRelayState = { running: false, url: "", restarts: 0, error: "" };
+let hostRelayListening = false;
+let hostRelaySeeded = false;
+let hostRelaySeenRestarts = 0;
+let relayConnected = null;
+let syncBaseline = null;
+let syncPainted = false;
+// The last explicit connection-test result. It outranks the generic relay state so a
+// failed test is not repainted as "Connecting…" by a later mn:relay-status event.
+let syncTestState = null;
+
+function normalizeAddress(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  let value = trimmed;
+  if (!value.startsWith("http://") && !value.startsWith("https://")) {
+    value = value.endsWith(".ts.net") ? `https://${value}` : `http://${value}`;
+  }
+  try {
+    return new URL(value).origin;
+  } catch {
+    return value.replace(/\/+$/, "");
+  }
+}
+
+function accountSyncNodes() {
+  if (!overlay) return null;
+  const status = overlay.querySelector("[data-sync-status]");
+  if (!status) return null;
+  return { status, input: overlay.querySelector('input[name="syncUrl"]') };
+}
+
+function paintRelayStatus() {
+  const nodes = accountSyncNodes();
+  if (!nodes) return;
+  const { status, input } = nodes;
+  const address = normalizeAddress(input?.value || settings.syncUrl || "") || "";
+  if (syncTestState && syncTestState.address !== address) syncTestState = null;
+  let text = "";
+  let stateValue = "";
+  let title = "";
+  if (hostRelayState.error) {
+    text = hostRelayState.error;
+    stateValue = "err";
+    title = hostRelayState.error;
+  } else if (hostRelayState.running) {
+    text = "Hosting";
+    stateValue = "ok";
+  } else if (syncTestState?.state === "err") {
+    text = syncTestState.text;
+    stateValue = "err";
+    title = syncTestState.text;
+  } else if (!address) {
+    // No address configured: keep the explicit baseline instead of a relay state.
+  } else if (relayConnected === false) {
+    text = t("account.syncConnecting", "Connecting…");
+    stateValue = "warn";
+  } else if (relayConnected === true) {
+    text = t("account.syncConnected", "Connected");
+    stateValue = "ok";
+  }
+  if (!text) {
+    if (!syncPainted) return;
+    syncPainted = false;
+    status.removeAttribute("title");
+    status.textContent = syncBaseline?.text || "";
+    if (syncBaseline?.state) status.dataset.state = syncBaseline.state;
+    else delete status.dataset.state;
+    return;
+  }
+  syncPainted = true;
+  status.textContent = text;
+  if (stateValue) status.dataset.state = stateValue;
+  else delete status.dataset.state;
+  if (title) status.title = title;
+  else status.removeAttribute("title");
+  if (hostRelayState.running && hostRelayState.url && input && !input.value.trim()) {
+    input.value = hostRelayState.url;
+  }
+}
+
+function applyHostRelayStatus(payload, options = {}) {
+  if (!payload || typeof payload !== "object") return;
+  const next = {
+    running: Boolean(payload.running),
+    url: String(payload.url || ""),
+    restarts: Number(payload.restarts) || 0,
+    error: String(payload.error || ""),
+  };
+  const previousUrl = hostRelayState.url;
+  hostRelayState.running = next.running;
+  hostRelayState.url = next.url;
+  hostRelayState.restarts = next.restarts;
+  hostRelayState.error = next.error;
+  const restarted = next.restarts > hostRelaySeenRestarts;
+  hostRelaySeenRestarts = Math.max(hostRelaySeenRestarts, next.restarts);
+  if (!options.seed && restarted) {
+    window.dispatchEvent(new CustomEvent("mn:toast", { detail: { message: "Relay restarted" } }));
+  }
+  // Refresh the address without overwriting an address the user pasted for a friend's relay.
+  if (next.url) {
+    const input = accountSyncNodes()?.input;
+    const current = input?.value.trim() || "";
+    const saved = String(settings.syncUrl || "").trim();
+    if (input && (!current || current === previousUrl || current === next.url) && current !== next.url) {
+      input.value = next.url;
+    }
+    if ((!saved || saved === previousUrl || saved === next.url) && saved !== next.url) {
+      setValue("syncUrl", next.url, false);
+    }
+  }
+  paintRelayStatus();
+}
+
+function initHostRelayStatus() {
+  if (!bridge.hasTauri) return;
+  if (!hostRelayListening) {
+    hostRelayListening = true;
+    try {
+      const listen = window.__TAURI__?.event?.listen;
+      if (typeof listen === "function") {
+        const listening = listen("host-relay-status", (event) => {
+          applyHostRelayStatus(event?.payload);
+        });
+        listening?.catch?.(() => {});
+      }
+    } catch {
+      /* Tauri event listen is optional */
+    }
+  }
+  if (hostRelaySeeded) {
+    paintRelayStatus();
+    return;
+  }
+  hostRelaySeeded = true;
+  try {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (typeof invoke === "function") {
+      invoke("host_relay_status")
+        .then((payload) => applyHostRelayStatus(payload, { seed: true }))
+        .catch(() => {});
+    }
+  } catch {
+    /* host relay status is optional */
+  }
+}
+
+window.addEventListener("mn:relay-status", (event) => {
+  relayConnected = Boolean(event?.detail?.connected);
+  paintRelayStatus();
+});
+
 function renderLocalProfilePage(content) {
   content.append(heading(t("nav.account", "Account")));
   const profile = currentProfile();
@@ -1624,21 +1785,19 @@ function renderLocalProfilePage(content) {
     syncStatus.textContent = text;
     if (stateValue) syncStatus.dataset.state = stateValue;
     else delete syncStatus.dataset.state;
+    syncBaseline = { text, state: stateValue };
+  };
+  const setTestResult = (address, stateValue, text) => {
+    syncTestState = { address: normalizeAddress(address) || "", state: stateValue, text };
+    setSyncStatus(text, stateValue);
+  };
+  const clearTestResult = () => {
+    syncTestState = null;
   };
   setSyncStatus(syncInput.value.trim() ? syncPressTestOrJoinText : syncNotConnectedText);
-  function normalizeAddress(raw) {
-    const trimmed = String(raw || "").trim();
-    if (!trimmed) return null;
-    let value = trimmed;
-    if (!value.startsWith("http://") && !value.startsWith("https://")) {
-      value = value.endsWith(".ts.net") ? `https://${value}` : `http://${value}`;
-    }
-    try {
-      return new URL(value).origin;
-    } catch {
-      return value.replace(/\/+$/, "");
-    }
-  }
+  syncBaseline = { text: syncStatus.textContent, state: syncStatus.dataset.state || "" };
+  syncPainted = false;
+  initHostRelayStatus();
   async function testConnection(origin) {
     const tryOrigin = async (target) => {
       const controller = new AbortController();
@@ -1689,7 +1848,19 @@ function renderLocalProfilePage(content) {
   syncNowButton.setAttribute("data-sync-now", "");
   syncNowButton.textContent = t("account.syncNow", "Sync now");
   hostButton.addEventListener("click", async () => {
+    clearTestResult();
     setSyncStatus(t("account.syncStartingRelay", "Starting relay on this PC…"));
+    if (!bridge.hasTauri) {
+      setTestResult(
+        syncInput.value,
+        "err",
+        t(
+          "account.syncHostBrowser",
+          "Hosting works in the desktop app. In the browser, run: npm run relay"
+        )
+      );
+      return;
+    }
     try {
       const bridge = await import("./bridge.js");
       const address = await bridge.startHostRelay();
@@ -1697,6 +1868,7 @@ function renderLocalProfilePage(content) {
       setValue("syncUrl", address, false);
       const ok = await testConnection(address);
       if (ok) {
+        clearTestResult();
         setSyncStatus(
           t(
             "account.syncHosting",
@@ -1705,10 +1877,10 @@ function renderLocalProfilePage(content) {
           "ok"
         );
       } else {
-        setSyncStatus(syncCannotReachText, "err");
+        setTestResult(address, "err", syncCannotReachText);
       }
     } catch (error) {
-      setSyncStatus(error?.message || String(error || ""), "err");
+      setTestResult(syncInput.value, "err", error?.message || String(error || ""));
     }
   });
   joinButton.addEventListener("click", async () => {
@@ -1725,10 +1897,15 @@ function renderLocalProfilePage(content) {
     }
     syncInput.value = origin;
     setValue("syncUrl", origin, false);
+    clearTestResult();
     setSyncStatus(t("account.syncConnecting", "Connecting…"));
     const ok = await testConnection(origin);
-    if (ok) setSyncStatus(syncConnectedText, "ok");
-    else setSyncStatus(syncCannotReachText, "err");
+    if (ok) {
+      clearTestResult();
+      setSyncStatus(syncConnectedText, "ok");
+    } else {
+      setTestResult(origin, "err", syncCannotReachText);
+    }
   });
   disconnectButton.addEventListener("click", async () => {
     try {
@@ -1737,19 +1914,58 @@ function renderLocalProfilePage(content) {
     } catch {
       // Ignore errors when stopping the relay.
     }
+    clearTestResult();
     setValue("syncUrl", "", false);
     syncInput.value = "";
     setSyncStatus(syncNotConnectedText);
   });
   syncNowButton.addEventListener("click", () => {
-    window.dispatchEvent(new CustomEvent("mn:relay-sync-now"));
-    setSyncStatus(t("account.syncSyncing", "Syncing…"));
     const relayUrl =
       normalizeAddress(syncInput.value) || normalizeAddress(settings.syncUrl);
-    window.setTimeout(() => {
-      if (relayUrl) setSyncStatus(t("account.syncUpToDate", "Up to date!"), "ok");
-      else setSyncStatus(syncCannotReachText, "err");
-    }, 600);
+    if (!relayUrl) {
+      setSyncStatus(syncCannotReachText, "err");
+      return;
+    }
+    const boardId = state.board?.id ? String(state.board.id) : "";
+    let settled = false;
+    let timer = 0;
+    let lastError = "";
+    const finish = (text, stateValue) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("mn:presence-synced", onSynced);
+      window.removeEventListener("mn:presence-sync-error", onSyncError);
+      syncTestState =
+        stateValue === "err"
+          ? { address: normalizeAddress(syncInput.value) || "", state: "err", text }
+          : null;
+      setSyncStatus(text, stateValue);
+    };
+    const onSynced = (event) => {
+      const syncedId = event?.detail?.boardId ? String(event.detail.boardId) : "";
+      if (boardId && syncedId && syncedId !== boardId) return;
+      finish(t("account.syncUpToDate", "Up to date!"), "ok");
+    };
+    const onSyncError = (event) => {
+      const message = event?.detail?.message || "";
+      if (!message) return;
+      lastError = message;
+      // Keep waiting for a retry to succeed; the 3s timeout reports the failure otherwise.
+      syncTestState = { address: normalizeAddress(syncInput.value) || "", state: "err", text: message };
+      setSyncStatus(message, "err");
+    };
+    window.addEventListener("mn:presence-synced", onSynced);
+    window.addEventListener("mn:presence-sync-error", onSyncError);
+    timer = window.setTimeout(() => {
+      finish(
+        lastError || t("account.syncFailed", "Sync failed. Check the relay and try again."),
+        "err"
+      );
+    }, 3000);
+    clearTestResult();
+    setSyncStatus(t("account.syncSyncing", "Syncing…"));
+    window.dispatchEvent(new CustomEvent("mn:relay-sync-now"));
   });
   syncActions.append(hostButton, joinButton, disconnectButton, syncNowButton);
   const syncSteps = document.createElement("p");
@@ -1764,6 +1980,7 @@ function renderLocalProfilePage(content) {
   googleButton.textContent = t("account.googleSignIn", "Sign in with Google");
   googleButton.addEventListener("click", () => void signInWithGoogle(syncInput, showStatus));
   syncInput.addEventListener("change", () => {
+    clearTestResult();
     setValue("syncUrl", syncInput.value.trim().replace(/\/+$/, ""), false);
     if (syncInput.value.trim()) {
       setSyncStatus(t("account.syncPressTest", "Click Join to connect."));
@@ -1786,8 +2003,14 @@ function renderLocalProfilePage(content) {
     if (origin) {
       void (async () => {
         const ok = await testConnection(origin);
-        if (ok) setSyncStatus(syncConnectedText, "ok");
-        else setSyncStatus(syncCannotReachText, "err");
+        if ((normalizeAddress(syncInput.value) || "") !== origin) return;
+        if (ok) {
+          clearTestResult();
+          setSyncStatus(syncConnectedText, "ok");
+        } else {
+          setTestResult(origin, "err", syncCannotReachText);
+        }
+        paintRelayStatus();
       })();
     }
   }
@@ -1853,6 +2076,7 @@ function renderLocalProfilePage(content) {
   page.className = "mn-profile";
   page.append(picture, details, status);
   content.append(page);
+  paintRelayStatus();
 }
 
 function renderAccountPage(content) {

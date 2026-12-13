@@ -5,15 +5,37 @@
 import * as bridge from "./bridge.js";
 import { authState, subscribeAuth } from "./auth.js";
 import { icon } from "./icons.js";
-import { firstOpenableBoard, notify, openBoard, refreshBoards, state, subscribe } from "./store.js";
+import {
+  applyRemoteBoard,
+  editingCardId,
+  firstOpenableBoard,
+  isBoardOwned,
+  isSaveInFlight,
+  markBoardOwned,
+  openBoard,
+  refreshBoards,
+  state,
+  subscribe,
+} from "./store.js";
 
 const PALETTE = ["#D64545", "#E08A00", "#2F8F46", "#2B6CB0", "#7B4FB0", "#0E7C7B", "#C2497A", "#5B6BD6"];
 const CURSOR_TTL_MS = 6000;
-const MEMBER_TTL_MS = 30000;
+const MEMBER_TTL_MS = 120000;
 const HEARTBEAT_MS = 2000;
-const SEND_INTERVAL_MS = 50;
+const SEND_INTERVAL_MS = 33;
+const BOARD_PUBLISH_MS = 250;
+const MERGED_PUBLISH_MS = 300;
+const PENDING_RETRY_MS = 500;
+const CLOCK_SKEW_MS = 2000;
+const REMOVED_GRACE_MS = 2500;
+const REMOVED_RECHECK_MS = 2600;
 const CHANNEL_NAME = "khaoyu-presence";
 const SHARED_BOARDS_KEY = "ky.sharedBoards";
+const BOARD_REVS_KEY = "ky.boardRevs";
+const BOARD_REVS_ORIGIN_KEY = "ky.boardRevsOrigin";
+const PUBLISH_RETRY_DELAYS = [500, 1000, 2000, 5000];
+const PUBLISH_RETRY_MAX_MS = 30000;
+const RELAY_RETRY_MAX = 5;
 
 let clientId = "";
 let layer = null;
@@ -48,6 +70,27 @@ let chatFormEl = null;
 let chatInputEl = null;
 let membersSignature = "";
 const chatSeen = new Set();
+let lastSyncedBoardId = "";
+let lastChatBoardId = "";
+let pendingRetryTimer = 0;
+let leaveSent = false;
+let viewportRectCache = null;
+let viewportRectCachedAt = 0;
+let lastMembersRenderAt = 0;
+let cursorBoardId = "";
+let pendingRemoval = null;
+let pendingRemovalTimer = 0;
+// Boards missing from the latest local board list, with the time they were first missed. A
+// transient refresh must not make the owner delete its own relay room.
+const removedPending = new Map();
+let removedPendingTimer = 0;
+let relayConnecting = false;
+let relayRetryTimer = 0;
+let relayRetryCount = 0;
+let relayRetryWarned = false;
+let relayRetryUrl = "";
+let connectedRelayUrl = "";
+let connectedRelayToken = "";
 
 function hashOf(text) {
   let hash = 0;
@@ -124,9 +167,138 @@ function removeSharedBoard(boardId) {
   if (shared.delete(String(boardId))) saveSharedBoards(shared);
 }
 
+// Server-assigned board revisions. The relay bumps a revision on every snapshot write, which
+// orders updates without trusting any device's wall clock. Comparisons use the in-memory map;
+// localStorage is only a reload hint, scoped to the relay origin that wrote it so switching
+// relays cannot make the new relay's lower revisions look stale.
+const appliedRevs = new Map();
+// Per-board apply generation: every fetch/apply chain captures the generation it started with
+// and bails once a newer chain for the same board begins, so a slow response for an older
+// snapshot can never land after (and overwrite) a newer one. Never reset: generations only grow.
+const applyGeneration = new Map();
+
+function beginApply(boardId) {
+  if (!boardId) return 0;
+  const key = String(boardId);
+  const generation = (applyGeneration.get(key) || 0) + 1;
+  applyGeneration.set(key, generation);
+  return generation;
+}
+
+function isApplyCurrent(boardId, generation) {
+  if (!boardId || !generation) return true;
+  return applyGeneration.get(String(boardId)) === generation;
+}
+
+function relayOrigin() {
+  try {
+    const value = relayUrl();
+    return value ? new URL(value).origin : "";
+  } catch {
+    return "";
+  }
+}
+
+function storedRevOrigin() {
+  try {
+    return localStorage.getItem(BOARD_REVS_ORIGIN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function loadBoardRevs() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(BOARD_REVS_KEY) || "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return storedRevOrigin() === relayOrigin() ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function boardRev(boardId) {
+  if (!boardId) return 0;
+  const key = `${relayOrigin()}\u0000${String(boardId)}`;
+  if (!appliedRevs.has(key)) {
+    const rev = Number(loadBoardRevs()[String(boardId)]);
+    appliedRevs.set(key, Number.isFinite(rev) && rev > 0 ? rev : 0);
+  }
+  return appliedRevs.get(key) || 0;
+}
+
+function setBoardRev(boardId, rev) {
+  if (!boardId) return;
+  const value = Number(rev);
+  if (!Number.isFinite(value) || value <= 0) return;
+  // Revisions only move forward for one relay origin: a slow response must never roll back what
+  // a newer snapshot already applied. A different relay origin has its own key, so switching
+  // relays still starts from that relay's own numbering.
+  if (value < boardRev(boardId)) return;
+  const origin = relayOrigin();
+  appliedRevs.set(`${origin}\u0000${String(boardId)}`, value);
+  try {
+    const revs = loadBoardRevs();
+    revs[String(boardId)] = value;
+    localStorage.setItem(BOARD_REVS_KEY, JSON.stringify(revs));
+    localStorage.setItem(BOARD_REVS_ORIGIN_KEY, origin);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+// Opening a board reloads it from the local database, which may be older than what this session
+// already applied from the relay. Forget the revision hint and the sync bookkeeping for it so
+// syncOpenedBoard decides from a fresh relay snapshot instead of ignoring events as already
+// seen. The entry is deleted (never lowered), so the monotonic guard for normal applies stays.
+function forgetBoardRev(boardId) {
+  if (!boardId) return;
+  resetBoardRev(boardId);
+  lastPublishedContent.delete(boardId);
+  lastSyncedBoards.delete(boardId);
+  pendingBoardPublish.delete(boardId);
+  pendingBoardBaseRev.delete(boardId);
+  cancelPublishRetry(boardId);
+}
+
+// A deleted relay room restarts its revision numbering at 1, so the monotonic guard must be
+// reset for that board only when the relay confirms the removal. Normal applies never do this.
+function resetBoardRev(boardId) {
+  if (!boardId) return;
+  const origin = relayOrigin();
+  appliedRevs.delete(`${origin}\u0000${String(boardId)}`);
+  try {
+    const revs = loadBoardRevs();
+    if (!Object.prototype.hasOwnProperty.call(revs, String(boardId))) return;
+    delete revs[String(boardId)];
+    localStorage.setItem(BOARD_REVS_KEY, JSON.stringify(revs));
+    localStorage.setItem(BOARD_REVS_ORIGIN_KEY, origin);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function isEditing() {
+  try {
+    return Boolean(editingCardId());
+  } catch {
+    return Boolean(state.editing);
+  }
+}
+
 function dispatchPresenceStatus(detail) {
   try {
     window.dispatchEvent(new CustomEvent("mn:presence-status", { detail }));
+  } catch {
+    /* status listeners are optional */
+  }
+}
+
+function dispatchRelayStatus(connected) {
+  try {
+    window.dispatchEvent(
+      new CustomEvent("mn:relay-status", { detail: { connected: Boolean(connected) } })
+    );
   } catch {
     /* status listeners are optional */
   }
@@ -154,7 +326,9 @@ async function refreshSelfAvatar() {
     selfAvatarData = "";
     return selfAvatarData;
   }
-  selfAvatarData = "";
+  // Keep the last good avatar while the new one loads (and if it fails): clearing it up front
+  // would flicker the member row back to initials on every settings change.
+  const previous = selfAvatarData;
   try {
     const url = bridge.assetUrl(raw);
     if (!url) return selfAvatarData;
@@ -185,7 +359,7 @@ async function refreshSelfAvatar() {
       URL.revokeObjectURL(objectUrl);
     }
   } catch {
-    selfAvatarData = "";
+    selfAvatarData = previous;
   }
   return selfAvatarData;
 }
@@ -207,7 +381,16 @@ function initialsFor(name) {
 }
 
 function viewportRect() {
-  return document.getElementById("viewport")?.getBoundingClientRect() || null;
+  const now = Date.now();
+  if (viewportRectCache && now - viewportRectCachedAt < 1000) return viewportRectCache;
+  viewportRectCache = document.getElementById("viewport")?.getBoundingClientRect() || null;
+  viewportRectCachedAt = now;
+  return viewportRectCache;
+}
+
+function invalidateViewportRect() {
+  viewportRectCache = null;
+  viewportRectCachedAt = 0;
 }
 
 function worldOfClient(clientX, clientY) {
@@ -233,7 +416,10 @@ function positionRemote(entry) {
   }
   el.hidden = false;
   const zoom = state.view.zoom || 1;
-  el.style.transform = `translate(${state.view.x + entry.x * zoom}px, ${state.view.y + entry.y * zoom}px)`;
+  const transform = `translate(${state.view.x + entry.x * zoom}px, ${state.view.y + entry.y * zoom}px)`;
+  if (entry.transform === transform) return;
+  entry.transform = transform;
+  el.style.transform = transform;
 }
 
 function removeRemote(id) {
@@ -298,6 +484,7 @@ function upsertRemote(data) {
       color,
       pathEl,
       nameEl,
+      transform: "",
     };
     remotes.set(id, entry);
   }
@@ -308,7 +495,11 @@ function upsertRemote(data) {
     entry.cursorAt = Date.now();
   }
   entry.updatedAt = Date.now();
-  if ("avatar" in data || data.profileOnly) entry.avatar = validAvatarData(data.avatar);
+  if ("avatar" in data || data.profileOnly) {
+    // A profile-only announce without an avatar must not erase the last one we saw.
+    const avatar = validAvatarData(data.avatar);
+    if (avatar) entry.avatar = avatar;
+  }
   if (entry.name !== name) {
     entry.name = name;
     entry.nameEl.textContent = name;
@@ -319,6 +510,13 @@ function upsertRemote(data) {
     entry.nameEl.style.background = color;
   }
   positionRemote(entry);
+  renderMembersThrottled();
+}
+
+function renderMembersThrottled() {
+  const now = Date.now();
+  if (now - lastMembersRenderAt < 500) return;
+  lastMembersRenderAt = now;
   renderMembers();
 }
 
@@ -638,6 +836,9 @@ function transportSend(data) {
   } catch {
     /* channel closed */
   }
+  // Cursor coordinates are disposable: a dropped frame is replaced 33ms later. Only the leave
+  // message has to survive the page going away, so keepalive is reserved for it.
+  const keepalive = data?.left ? { keepalive: true } : {};
   const relay = relayUrl();
   if (relay) {
     if (relayAuthMode === "required" && !relayToken()) return;
@@ -645,7 +846,7 @@ function transportSend(data) {
       method: "POST",
       headers: relayHeaders(),
       body: JSON.stringify(data),
-      keepalive: true,
+      ...keepalive,
     }).catch(() => {});
     return;
   }
@@ -660,7 +861,7 @@ function transportSend(data) {
           : {}),
       },
       body: JSON.stringify(data),
-      keepalive: true,
+      ...keepalive,
     }).catch(() => {});
   }
 }
@@ -709,20 +910,78 @@ function onPointerMove(event) {
 }
 
 function sendLeave() {
-  if (!state.board) return;
+  if (leaveSent || !state.board) return;
+  leaveSent = true;
   transportSend({ tab: clientId, boardId: state.board.id, left: true });
 }
 
-// Board snapshots ride the relay too: sends are throttled, receives apply only when newer and
-// never while this window is mid-edit (the next local save then wins, by its newer timestamp).
-// A manual sync request passes allowWhileEditing so it publishes even mid-edit.
-function publishBoardSnapshot(options = {}) {
-  const allowWhileEditing = options === true || Boolean(options?.allowWhileEditing);
+// Board snapshots ride the relay too: writes are throttled (250ms trailing), carry the last
+// server revision as baseRev, and reconcile on revision conflicts so a slow or skewed clock can
+// never silently drop an update. Snapshots publish while a card editor is open as well.
+function localBoardUpdatedAt() {
+  return Number(state.board?.updatedAt) || 0;
+}
+
+async function fetchBoardSnapshot(boardId) {
   const relay = relayUrl();
-  if (!relay || !state.board) return false;
-  if (!allowWhileEditing && state.editing) return false;
-  if (relayAuthMode === "required" && !relayToken()) return false;
-  const boardId = state.board.id;
+  if (!relay || !boardId) return null;
+  try {
+    const response = await fetch(`${relay}/board/${encodeURIComponent(boardId)}`, {
+      headers: relayHeaders(),
+    });
+    if (response.status === 404) return { data: null, rev: 0, updatedAt: 0, missing: true };
+    if (!response.ok) return null;
+    const snapshot = await response.json();
+    return {
+      data: snapshot?.data || null,
+      rev: Number(snapshot?.rev) || 0,
+      updatedAt: Number(snapshot?.updatedAt) || 0,
+      missing: false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const lastPublishedContent = new Map();
+// The board document last known to be on the relay, per board id: the base for the three-way
+// merge used when a local edit was made while the relay was unreachable. In memory only, so a
+// reload never trusts a base the relay may have moved past.
+const lastSyncedBoards = new Map();
+// baseRev for the next queued publish when a merge must republish on top of the remote revision.
+const pendingBoardBaseRev = new Map();
+let publishRetry = null;
+
+function cloneBoardValue(value) {
+  try {
+    return value == null ? value : JSON.parse(JSON.stringify(value));
+  } catch {
+    return null;
+  }
+}
+
+function rememberSyncedBoard(boardId, board) {
+  if (!boardId || !board || typeof board !== "object") return;
+  const copy = cloneBoardValue(board);
+  if (copy && typeof copy === "object") lastSyncedBoards.set(String(boardId), copy);
+}
+
+// Publish one board document, which is not necessarily the board that is open now: the save
+// queue captures the board object, so switching boards inside the throttle window still
+// publishes the board that was edited.
+function publishBoardData(board, options = {}) {
+  const relay = relayUrl();
+  if (!board || !board.id || !relay) return Promise.resolve(false);
+  if (relayAuthMode === "required" && !relayToken()) return Promise.resolve(false);
+  const boardId = board.id;
+  const origin = relayOrigin();
+  const baseRev = options.baseRev != null ? Number(options.baseRev) || 0 : boardRev(boardId);
+  const content = boardContentKey(board);
+  // Snapshot what is actually sent: the open board keeps changing while the request is in flight.
+  const published = cloneBoardValue(board);
+  if (!options.force && content && lastPublishedContent.get(boardId) === content) {
+    return Promise.resolve(false);
+  }
   addSharedBoard(boardId);
   return fetch(`${relay}/board`, {
     method: "POST",
@@ -731,45 +990,650 @@ function publishBoardSnapshot(options = {}) {
       tab: clientId,
       boardId,
       updatedAt: Date.now(),
-      data: state.board,
+      baseRev,
+      data: board,
     }),
     keepalive: true,
   })
-    .then(() => {
+    .then(async (response) => {
+      if (response.status === 409) {
+        cancelPublishRetry(boardId);
+        // The relay holds someone else's content now: whatever we republish after reconciling
+        // must not be skipped as "already published".
+        lastPublishedContent.delete(boardId);
+        let conflict = null;
+        try {
+          conflict = await response.json();
+        } catch {
+          /* conflict body is optional */
+        }
+        await handleBoardConflict(boardId, conflict);
+        return false;
+      }
+      if (!response.ok) {
+        schedulePublishRetry(board);
+        return false;
+      }
+      let result = null;
+      try {
+        result = await response.json();
+      } catch {
+        /* the relay may answer without a body */
+      }
+      // The relay may have changed while this write was in flight: its rev belongs to the
+      // endpoint we sent it to, not to whatever relay is configured now.
+      if (relayOrigin() === origin) {
+        const rev = Number(result?.rev) || 0;
+        if (rev) setBoardRev(boardId, rev);
+        if (content) lastPublishedContent.set(boardId, content);
+        rememberSyncedBoard(boardId, published);
+      }
+      cancelPublishRetry(boardId);
       try {
         window.dispatchEvent(new CustomEvent("mn:presence-synced", { detail: { boardId } }));
       } catch {
         /* sync listeners are optional */
       }
+      return true;
     })
-    .catch(() => {});
+    .catch(() => {
+      schedulePublishRetry(board);
+      return false;
+    });
+}
+
+function boardContentKey(board) {
+  try {
+    // updatedAt changes on every markDirty; it is not content and must not defeat the skip.
+    return JSON.stringify(board, (key, value) => (key === "updatedAt" ? undefined : value));
+  } catch {
+    return "";
+  }
+}
+
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === "object") {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) sorted[key] = stableValue(value[key]);
+    return sorted;
+  }
+  return value;
+}
+
+// Key-order-independent content key. Timestamps are not content: two documents that differ
+// only by updatedAt count as equal.
+function valueKey(value) {
+  try {
+    const text = JSON.stringify(stableValue(value), (key, item) =>
+      key === "updatedAt" ? undefined : item
+    );
+    return typeof text === "string" ? text : "";
+  } catch {
+    return "";
+  }
+}
+
+function sameValue(a, b) {
+  return valueKey(a) === valueKey(b);
+}
+
+function indexById(items) {
+  const indexed = new Map();
+  if (!Array.isArray(items)) return indexed;
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.id || "");
+    if (!id || indexed.has(id)) continue;
+    indexed.set(id, item);
+  }
+  return indexed;
+}
+
+// Id-less entries are identified by their endpoints when they look like connections, so the
+// local copy of the same edge wins instead of both copies piling up. Everything else falls back
+// to its content.
+function unkeyedKey(item) {
+  if (item && typeof item === "object" && item.from != null && item.to != null) {
+    return `edge:${String(item.from)}\u0000${String(item.to)}`;
+  }
+  return valueKey(item);
+}
+
+function appendUnkeyed(target, items, seen) {
+  if (!Array.isArray(items)) return;
+  for (const item of items) {
+    if (!item || typeof item !== "object" || String(item.id || "")) continue;
+    const key = unkeyedKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    target.push(cloneBoardValue(item));
+  }
+}
+
+// Id-based three-way merge for cards and connections. Items without an id cannot be keyed, so
+// they fall back to a union where local entries win duplicates.
+function mergeKeyedItems(baseItems, localItems, remoteItems) {
+  const base = indexById(baseItems);
+  const local = indexById(localItems);
+  const remote = indexById(remoteItems);
+  const order = [];
+  const seen = new Set();
+  for (const items of [localItems, remoteItems, baseItems]) {
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      const id = String(item?.id || "");
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      order.push(id);
+    }
+  }
+  const merged = [];
+  for (const id of order) {
+    const inBase = base.has(id);
+    const inLocal = local.has(id);
+    const inRemote = remote.has(id);
+    const baseItem = base.get(id);
+    const localItem = local.get(id);
+    const remoteItem = remote.get(id);
+    if (inBase && !inLocal) continue; // deleted locally
+    if (inBase && !inRemote) {
+      // Deleted remotely: local edits made after the base keep the item alive.
+      if (inLocal && !sameValue(localItem, baseItem)) merged.push(cloneBoardValue(localItem));
+      continue;
+    }
+    if (!inLocal) {
+      if (inRemote) merged.push(cloneBoardValue(remoteItem));
+      continue;
+    }
+    if (!inRemote) {
+      merged.push(cloneBoardValue(localItem));
+      continue;
+    }
+    if (!inBase) {
+      // Created on both sides with the same id: keep both sides' fields, local wins.
+      merged.push({ ...cloneBoardValue(remoteItem), ...cloneBoardValue(localItem) });
+      continue;
+    }
+    const localChanged = !sameValue(localItem, baseItem);
+    const remoteChanged = !sameValue(remoteItem, baseItem);
+    if (!localChanged) merged.push(cloneBoardValue(remoteItem));
+    else if (!remoteChanged) merged.push(cloneBoardValue(localItem));
+    else merged.push({ ...cloneBoardValue(remoteItem), ...cloneBoardValue(localItem) });
+  }
+  const unkeyed = new Set();
+  appendUnkeyed(merged, localItems, unkeyed);
+  appendUnkeyed(merged, remoteItems, unkeyed);
+  return merged;
+}
+
+// Board fields take the local value when local changed it since the base, otherwise the remote
+// one. Cards and connections merge per id; board.id stays and updatedAt is never bumped here.
+function mergeBoardDocuments(base, local, remote) {
+  const merged = {};
+  const keys = new Set([
+    ...Object.keys(base || {}),
+    ...Object.keys(local || {}),
+    ...Object.keys(remote || {}),
+  ]);
+  for (const key of keys) {
+    if (key === "cards" || key === "connections") continue;
+    const baseValue = base ? base[key] : undefined;
+    const localValue = local ? local[key] : undefined;
+    const remoteValue = remote ? remote[key] : undefined;
+    let value;
+    if (key === "id") {
+      value = localValue ?? remoteValue ?? baseValue;
+    } else if (key === "updatedAt") {
+      // sameValue ignores timestamps, so compare this field directly and never bump it.
+      value = localValue !== baseValue ? localValue : remoteValue;
+    } else {
+      value = !sameValue(localValue, baseValue) ? localValue : remoteValue;
+    }
+    if (value === undefined) delete merged[key];
+    else merged[key] = cloneBoardValue(value);
+  }
+  merged.cards = mergeKeyedItems(base?.cards, local?.cards, remote?.cards);
+  merged.connections = mergeKeyedItems(base?.connections, local?.connections, remote?.connections);
+  if (!merged.id) merged.id = local?.id || remote?.id || base?.id;
+  return merged;
+}
+
+function publishBoardSnapshot(options = {}) {
+  if (!state.board) return Promise.resolve(false);
+  return publishBoardData(state.board, options);
+}
+
+function notifyPresenceSyncError(message) {
+  try {
+    window.dispatchEvent(new CustomEvent("mn:presence-sync-error", { detail: { message } }));
+  } catch {
+    /* status listeners are optional */
+  }
+}
+
+// One retry slot: only the board that is still open is retried, and a board switch cancels it.
+function cancelPublishRetry(boardId = "") {
+  if (!publishRetry) return;
+  if (boardId && publishRetry.boardId !== boardId) return;
+  if (publishRetry.timer) window.clearTimeout(publishRetry.timer);
+  publishRetry = null;
+}
+
+function schedulePublishRetry(board) {
+  const boardId = board?.id;
+  if (!boardId || !relayUrl()) return;
+  if (publishRetry && publishRetry.boardId !== boardId) cancelPublishRetry();
+  if (!publishRetry) {
+    publishRetry = { boardId, attempt: 0, startedAt: Date.now(), timer: 0 };
+    notifyPresenceSyncError("Live sync could not publish this board. Retrying…");
+  }
+  const retry = publishRetry;
+  if (retry.timer) return;
+  if (Date.now() - retry.startedAt > PUBLISH_RETRY_MAX_MS) {
+    cancelPublishRetry();
+    notifyPresenceSyncError(
+      "Live sync gave up publishing this board. Check the relay address in Settings."
+    );
+    return;
+  }
+  const delay = PUBLISH_RETRY_DELAYS[Math.min(retry.attempt, PUBLISH_RETRY_DELAYS.length - 1)];
+  retry.attempt += 1;
+  retry.timer = window.setTimeout(() => {
+    retry.timer = 0;
+    if (publishRetry !== retry) return;
+    if (!state.board || state.board.id !== boardId) {
+      cancelPublishRetry();
+      return;
+    }
+    void publishBoardData(state.board).then((ok) => {
+      // A skipped publish (identical content) schedules nothing: drop the stale retry so it
+      // cannot block or prematurely expire the next one.
+      if (!ok && publishRetry === retry && !retry.timer) cancelPublishRetry();
+    });
+  }, delay);
+}
+
+const pendingBoardPublish = new Map();
+
+function flushQueuedBoardPublishes() {
+  boardTimer = 0;
+  const queued = [...pendingBoardPublish.entries()];
+  pendingBoardPublish.clear();
+  for (const [boardId, board] of queued) {
+    const baseRev = pendingBoardBaseRev.get(boardId);
+    pendingBoardBaseRev.delete(boardId);
+    void publishBoardData(board, baseRev != null ? { baseRev } : {});
+  }
 }
 
 function queueBoardSnapshot() {
-  if (!relayUrl() || !state.board || state.editing) return;
+  if (!relayUrl() || !state.board) return;
+  // A normal save publishes on top of whatever revision was applied last.
+  pendingBoardBaseRev.delete(state.board.id);
+  pendingBoardPublish.set(state.board.id, state.board);
   if (boardTimer) return;
-  boardTimer = window.setTimeout(() => {
-    boardTimer = 0;
-    publishBoardSnapshot();
-  }, 1500);
+  boardTimer = window.setTimeout(flushQueuedBoardPublishes, BOARD_PUBLISH_MS);
 }
 
-async function applyRelaySnapshot(boardId) {
-  const relay = relayUrl();
-  if (!relay || !boardId || !state.board || boardId !== state.board.id || state.editing) return false;
-  try {
-    const response = await fetch(`${relay}/board/${encodeURIComponent(boardId)}`, {
-      headers: relayHeaders(),
-    });
-    if (!response.ok) return false;
-    const snapshot = await response.json();
-    if (!snapshot.data || state.editing || !state.board || snapshot.data.id !== state.board.id) return false;
-    if (Number(snapshot.updatedAt) <= (Number(state.board.updatedAt) || 0)) return false;
-    state.board = snapshot.data;
-    notify("board");
-    return true;
-  } catch {
+function scheduleMergedPublish(baseRev) {
+  if (!state.board) return;
+  const boardId = state.board.id;
+  if (baseRev != null) pendingBoardBaseRev.set(boardId, Number(baseRev) || 0);
+  else pendingBoardBaseRev.delete(boardId);
+  pendingBoardPublish.set(boardId, state.board);
+  if (boardTimer) return;
+  boardTimer = window.setTimeout(flushQueuedBoardPublishes, MERGED_PUBLISH_MS);
+}
+
+async function applyRemoteSnapshot(boardId, remote, generation = 0) {
+  if (!remote?.data || !state.board || state.board.id !== boardId) return false;
+  const gen = generation || beginApply(boardId);
+  if (!isApplyCurrent(boardId, gen)) return false;
+  const remoteRev = Number(remote.rev) || 0;
+  // Re-check after the fetch: a newer snapshot may have been applied while this one was in flight.
+  if (remoteRev && remoteRev < boardRev(boardId)) return false;
+  // Remember what the relay holds before applyRemoteBoard may preserve editor text into it.
+  const remoteBoard = remote.data.id === boardId ? cloneBoardValue(remote.data) : null;
+  const applied = await applyRemoteBoard(remote.data);
+  if (!isApplyCurrent(boardId, gen)) return false;
+  if (remoteBoard) rememberSyncedBoard(boardId, remoteBoard);
+  setBoardRev(boardId, remote.rev);
+  // Only a real merge (preserved editor text or local edits) needs to be pushed back; an
+  // identical board would just bounce the same content around the relay.
+  if (applied && state.dirty && state.board?.id === boardId) scheduleMergedPublish();
+  return applied;
+}
+
+// Three-way merge for the reconnect case: base is the last board known to be on the relay, local
+// is the open board and remote is what the relay has now. Both sides keep their changes instead
+// of one whole document replacing the other.
+async function mergeRemoteBoard(boardId, remote, generation = 0) {
+  if (!remote?.data || !state.board || state.board.id !== boardId) return false;
+  const gen = generation || beginApply(boardId);
+  if (!isApplyCurrent(boardId, gen)) return false;
+  const base = lastSyncedBoards.get(String(boardId));
+  if (!base) return applyRemoteSnapshot(boardId, remote, gen);
+  const remoteRev = Number(remote.rev) || 0;
+  // Re-check after the fetch: never merge an older snapshot over a newer applied revision.
+  if (remoteRev && remoteRev < boardRev(boardId)) return false;
+  if (boardContentKey(state.board) === boardContentKey(base)) {
+    return applyRemoteSnapshot(boardId, remote, gen);
+  }
+  if (isSaveInFlight()) {
+    deferRemote(boardId, remoteRev);
     return false;
+  }
+  const merged = mergeBoardDocuments(base, state.board, remote.data);
+  merged.id = state.board.id || merged.id || boardId;
+  if (!isApplyCurrent(boardId, gen)) return false;
+  const applied = await applyRemoteBoard(merged);
+  // A newer chain may have started while this merge was applying: only the newest generation
+  // may record the revision/base or republish its result.
+  if (!isApplyCurrent(boardId, gen)) return false;
+  if (!applied) return false;
+  setBoardRev(boardId, remoteRev);
+  rememberSyncedBoard(boardId, remote.data);
+  // Republish the combined result once, on top of the remote revision, so the friend gets this
+  // side's edits too. An identical result needs no publish.
+  if (boardContentKey(state.board) !== boardContentKey(remote.data)) {
+    // Rev-less relays fall back to the last applied revision at flush time.
+    scheduleMergedPublish(remoteRev || undefined);
+  }
+  return true;
+}
+
+function deferRemote(boardId, rev) {
+  const value = Number(rev) || 0;
+  if (
+    !pendingRemote ||
+    pendingRemote.boardId !== boardId ||
+    value >= (Number(pendingRemote.rev) || 0)
+  ) {
+    pendingRemote = { boardId, rev: value };
+    schedulePendingRetry();
+  }
+}
+
+// Shared newer-wins rule: the relay revision orders snapshots. The wall clock only breaks ties
+// when the relay sends no revision, so a skewed clock can never discard a friend's newer edit.
+// When both sides changed since the last synced base, a three-way merge replaces newer-wins.
+async function reconcileRemote(boardId, remote, generation = 0) {
+  if (!state.board || state.board.id !== boardId) return false;
+  const gen = generation || beginApply(boardId);
+  if (!isApplyCurrent(boardId, gen)) return false;
+  const remoteRev = Number(remote?.rev) || 0;
+  const remoteAt = Number(remote?.updatedAt) || 0;
+  const base = lastSyncedBoards.get(String(boardId));
+  const localChanged = Boolean(base) && boardContentKey(state.board) !== boardContentKey(base);
+  if (localChanged) {
+    // The merge waits for an open card editor (the caret must not move under it) and for an
+    // in-flight save (an older snapshot is being written and must finish first).
+    if (isEditing()) {
+      deferRemote(boardId, remoteRev);
+      return false;
+    }
+    return mergeRemoteBoard(boardId, remote, gen);
+  }
+  if (isEditing() || state.dirty) {
+    deferRemote(boardId, remoteRev);
+    return false;
+  }
+  if (remoteRev > 0) {
+    if (remoteRev <= boardRev(boardId)) return false;
+    return applyRemoteSnapshot(boardId, remote, gen);
+  }
+  if (localBoardUpdatedAt() > remoteAt + CLOCK_SKEW_MS) {
+    publishBoardSnapshot({ baseRev: remoteRev });
+    return false;
+  }
+  return applyRemoteSnapshot(boardId, remote, gen);
+}
+
+async function handleBoardConflict(boardId, conflict) {
+  if (!state.board || state.board.id !== boardId) return;
+  const conflictRev = Number(conflict?.rev) || 0;
+  const generation = beginApply(boardId);
+  const base = lastSyncedBoards.get(String(boardId));
+  if (!base) {
+    // No merge base: keep the old rule, where unsaved local edits win over the conflict.
+    if (state.dirty) {
+      publishBoardSnapshot({ baseRev: conflictRev });
+      return;
+    }
+    const remote = await fetchBoardSnapshot(boardId);
+    if (!isApplyCurrent(boardId, generation)) return;
+    if (!remote || !remote.data) return;
+    await reconcileRemote(boardId, remote, generation);
+    return;
+  }
+  const remote = await fetchBoardSnapshot(boardId);
+  if (!isApplyCurrent(boardId, generation)) return;
+  if (!remote || !remote.data) {
+    if (state.dirty) publishBoardSnapshot({ baseRev: conflictRev });
+    return;
+  }
+  if (isEditing() || isSaveInFlight()) {
+    deferRemote(boardId, Number(remote.rev) || conflictRev);
+    return;
+  }
+  await mergeRemoteBoard(boardId, remote, generation);
+}
+
+// Board switch/creation: make the board visible to friends even before its first edit, and pull
+// a newer remote copy when the local one is behind. Board open is the one place the wall clock
+// still decides: offline edits (local updatedAt clearly newer) must win over the remote copy.
+async function syncOpenedBoard(boardId) {
+  if (!boardId || !relayUrl()) return;
+  if (!state.board || state.board.id !== boardId) return;
+  const generation = beginApply(boardId);
+  const remote = await fetchBoardSnapshot(boardId);
+  if (!isApplyCurrent(boardId, generation)) return;
+  if (!remote || !state.board || state.board.id !== boardId) return;
+  const remoteRev = Number(remote.rev) || 0;
+  const remoteAt = Number(remote.updatedAt) || 0;
+  if (remote.missing || !remote.data) {
+    publishBoardSnapshot({ baseRev: 0 });
+    return;
+  }
+  if (localBoardUpdatedAt() > remoteAt + CLOCK_SKEW_MS) {
+    publishBoardSnapshot({ baseRev: remoteRev });
+    return;
+  }
+  if (remoteRev > 0) {
+    if (remoteRev > boardRev(boardId)) await reconcileRemote(boardId, remote, generation);
+    return;
+  }
+  if (remoteAt > localBoardUpdatedAt() + CLOCK_SKEW_MS) {
+    await reconcileRemote(boardId, remote, generation);
+    return;
+  }
+  publishBoardSnapshot({ baseRev: 0 });
+}
+
+function schedulePendingRetry() {
+  if (pendingRetryTimer || !pendingRemote) return;
+  pendingRetryTimer = window.setTimeout(() => {
+    pendingRetryTimer = 0;
+    void processPendingRemote();
+  }, PENDING_RETRY_MS);
+}
+
+async function processPendingRemote() {
+  const pending = pendingRemote;
+  if (!pending) return;
+  if (!state.board || pending.boardId !== state.board.id) {
+    pendingRemote = null;
+    return;
+  }
+  if (isEditing() || state.dirty) {
+    schedulePendingRetry();
+    return;
+  }
+  const generation = beginApply(pending.boardId);
+  const remote = await fetchBoardSnapshot(pending.boardId);
+  if (!isApplyCurrent(pending.boardId, generation)) {
+    // A newer chain took over; keep the deferred work alive for it instead of dropping it.
+    if (pendingRemote) schedulePendingRetry();
+    return;
+  }
+  if (!remote || !remote.data) {
+    schedulePendingRetry();
+    return;
+  }
+  const remoteRev = Number(remote.rev) || 0;
+  const latestRev = Number(pendingRemote?.rev) || 0;
+  if (remoteRev && latestRev && remoteRev < latestRev) {
+    schedulePendingRetry();
+    return;
+  }
+  pendingRemote = null;
+  const applied = await reconcileRemote(pending.boardId, remote, generation);
+  // A failed apply must not drop the pending work; a definitive "nothing to do" (the remote is
+  // not newer than what we already applied) must not keep retrying forever.
+  if (
+    !applied &&
+    !pendingRemote &&
+    remote.data &&
+    remote.data.id === pending.boardId &&
+    remoteRev > boardRev(pending.boardId)
+  ) {
+    pendingRemote = pending;
+    schedulePendingRetry();
+  }
+}
+
+// A board delete that arrives while this board is being edited or saved must wait: deleting the
+// board underneath an in-flight save would lose the edit or resurrect the board.
+function removalBlocked(boardId) {
+  if (!state.board || state.board.id !== boardId) return false;
+  return Boolean(state.editing) || Boolean(state.dirty) || isSaveInFlight();
+}
+
+function schedulePendingRemoval() {
+  if (pendingRemovalTimer || !pendingRemoval) return;
+  pendingRemovalTimer = window.setTimeout(() => {
+    pendingRemovalTimer = 0;
+    void processPendingRemoval();
+  }, 1000);
+}
+
+async function processPendingRemoval() {
+  const pending = pendingRemoval;
+  if (!pending) return;
+  if (pendingRemovalTimer) {
+    window.clearTimeout(pendingRemovalTimer);
+    pendingRemovalTimer = 0;
+  }
+  if (removalBlocked(pending.boardId)) {
+    schedulePendingRemoval();
+    return;
+  }
+  pendingRemoval = null;
+  await applyBoardRemoval(pending.boardId);
+}
+
+async function applyBoardRemoval(boardId) {
+  const wasCurrent = state.board?.id === boardId;
+  const existsLocally = wasCurrent || (state.boards || []).some((entry) => entry.id === boardId);
+  if (!existsLocally) return;
+  // A save that just finished may have queued a publish for this board: drop it so the relay
+  // copy is not recreated right after the removal.
+  pendingBoardPublish.delete(boardId);
+  pendingBoardBaseRev.delete(boardId);
+  lastPublishedContent.delete(boardId);
+  lastSyncedBoards.delete(boardId);
+  cancelPublishRetry(boardId);
+  try {
+    await bridge.deleteBoard(boardId);
+    await refreshBoards();
+    if (wasCurrent) {
+      const next = firstOpenableBoard();
+      if (next) {
+        await openBoard(next.id, { flush: false });
+        return;
+      }
+    }
+    window.dispatchEvent(
+      new CustomEvent("mn:toast", { detail: { message: "A shared board was deleted by its host" } })
+    );
+  } catch {
+    /* deleting a removed shared board is best-effort */
+  }
+}
+
+// The open board is always part of the local set: a board list refresh that transiently omits
+// it must never look like the user deleted it.
+function currentBoardIds() {
+  const ids = new Set((state.boards || []).map((entry) => entry.id).filter(Boolean));
+  if (state.board?.id) ids.add(state.board.id);
+  return ids;
+}
+
+function scheduleRemovedCheck() {
+  if (removedPendingTimer) window.clearTimeout(removedPendingTimer);
+  removedPendingTimer = 0;
+  if (!removedPending.size) return;
+  removedPendingTimer = window.setTimeout(() => {
+    removedPendingTimer = 0;
+    propagateRemovedBoards();
+  }, REMOVED_RECHECK_MS);
+}
+
+// Start the clock for newly missing boards and forget the ones that reappeared.
+function noteBoardList(currentIds) {
+  const now = Date.now();
+  for (const boardId of knownBoardIds) {
+    if (!currentIds.has(boardId) && !removedPending.has(boardId)) {
+      removedPending.set(boardId, now);
+    }
+  }
+  for (const boardId of [...removedPending.keys()]) {
+    if (currentIds.has(boardId)) removedPending.delete(boardId);
+  }
+  scheduleRemovedCheck();
+  propagateRemovedBoards();
+}
+
+// Only after a board has been continuously missing for the grace window do we tell the relay
+// (owner only) and drop the local sync bookkeeping. Saves and open editors postpone it.
+function propagateRemovedBoards() {
+  if (!removedPending.size) return;
+  if (isSaveInFlight() || state.editing) {
+    scheduleRemovedCheck();
+    return;
+  }
+  const currentIds = currentBoardIds();
+  const now = Date.now();
+  for (const [boardId, missingSince] of [...removedPending]) {
+    if (currentIds.has(boardId) || boardId === state.board?.id) {
+      removedPending.delete(boardId);
+      continue;
+    }
+    if (now - missingSince < REMOVED_GRACE_MS) continue;
+    removedPending.delete(boardId);
+    if (!isSharedBoard(boardId)) continue;
+    const relay = relayUrl();
+    // Only the owner tells the relay to delete the board: a friend who merely opened or
+    // downloaded it must not delete the host's copy.
+    if (relay && isBoardOwned(boardId)) {
+      try {
+        fetch(`${relay}/board-delete`, {
+          method: "POST",
+          headers: relayHeaders(),
+          body: JSON.stringify({ tab: clientId, boardId }),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {
+        /* relay unreachable */
+      }
+    }
+    lastPublishedContent.delete(boardId);
+    lastSyncedBoards.delete(boardId);
+    pendingBoardPublish.delete(boardId);
+    pendingBoardBaseRev.delete(boardId);
+    cancelPublishRetry(boardId);
+    removeSharedBoard(boardId);
   }
 }
 
@@ -780,36 +1644,26 @@ async function onRelayBoard(event) {
     if (!relay || !data.boardId) return;
     if (data.removed) {
       const boardId = String(data.boardId);
+      // The room is gone: a later recreation starts at rev 1, so the monotonic guard must not
+      // reject it. This is the only place a board revision is allowed to go backwards.
+      resetBoardRev(boardId);
+      removedPending.delete(boardId);
       if (!isSharedBoard(boardId)) return;
       removeSharedBoard(boardId);
-      const wasCurrent = state.board?.id === boardId;
+      lastPublishedContent.delete(boardId);
+      lastSyncedBoards.delete(boardId);
+      pendingBoardPublish.delete(boardId);
+      pendingBoardBaseRev.delete(boardId);
+      cancelPublishRetry(boardId);
       const existsLocally =
-        wasCurrent || (state.boards || []).some((entry) => entry.id === boardId);
+        state.board?.id === boardId || (state.boards || []).some((entry) => entry.id === boardId);
       if (!existsLocally) return;
-      try {
-        await bridge.deleteBoard(boardId);
-        await refreshBoards();
-        if (wasCurrent) {
-          const next = firstOpenableBoard();
-          if (next) {
-            await openBoard(next.id, { flush: false });
-          } else {
-            window.dispatchEvent(
-              new CustomEvent("mn:toast", {
-                detail: { message: "A shared board was deleted by its host" },
-              }),
-            );
-          }
-        } else {
-          window.dispatchEvent(
-            new CustomEvent("mn:toast", {
-              detail: { message: "A shared board was deleted by its host" },
-            }),
-          );
-        }
-      } catch {
-        /* deleting a removed shared board is best-effort */
+      if (removalBlocked(boardId)) {
+        pendingRemoval = { boardId };
+        schedulePendingRemoval();
+        return;
       }
+      await applyBoardRemoval(boardId);
       return;
     }
     if (!state.board || data.boardId !== state.board.id) {
@@ -818,19 +1672,34 @@ async function onRelayBoard(event) {
       void bootstrapBoard(data.boardId);
       return;
     }
-    if (state.editing) {
-      const updatedAt = Number(data.updatedAt) || 0;
-      if (
-        !pendingRemote ||
-        pendingRemote.boardId !== data.boardId ||
-        updatedAt >= (Number(pendingRemote.updatedAt) || 0)
-      ) {
-        pendingRemote = { boardId: data.boardId, updatedAt };
+    const rev = Number(data.rev) || 0;
+    const remoteAt = Number(data.updatedAt) || 0;
+    if (rev) {
+      if (rev <= boardRev(data.boardId)) return;
+    }
+    const base = lastSyncedBoards.get(String(data.boardId));
+    const localChanged =
+      Boolean(base) && boardContentKey(state.board) !== boardContentKey(base);
+    if (!localChanged) {
+      if (!rev && remoteAt <= localBoardUpdatedAt()) {
+        // Older relays send no rev: fall back to the wall-clock comparison only in that case.
+        return;
       }
+      if (isEditing() || state.dirty) {
+        deferRemote(data.boardId, rev);
+        return;
+      }
+    } else if (isEditing()) {
+      // A merge would move the document under the open editor: keep it pending instead.
+      deferRemote(data.boardId, rev);
       return;
     }
-    if (Number(data.updatedAt) <= (Number(state.board.updatedAt) || 0)) return;
-    await applyRelaySnapshot(data.boardId);
+    const generation = beginApply(data.boardId);
+    const remote = await fetchBoardSnapshot(data.boardId);
+    // A newer event/fetch for this board may have resolved while this one was waiting.
+    if (!isApplyCurrent(data.boardId, generation)) return;
+    if (!remote || !remote.data) return;
+    await reconcileRemote(data.boardId, remote, generation);
   } catch {
     /* relay unreachable; local editing continues */
   }
@@ -934,6 +1803,8 @@ async function bootstrapBoard(boardId) {
       try {
         await bridge.saveBoard(snapshot.data.id, JSON.stringify(snapshot.data), null);
         addSharedBoard(boardId);
+        setBoardRev(boardId, snapshot.rev);
+        rememberSyncedBoard(boardId, snapshot.data);
         await refreshBoards();
       } catch {
         notifyBootstrapFailure(
@@ -951,6 +1822,10 @@ async function bootstrapBoard(boardId) {
       );
     }
     if (boardId === wantedBoardId) {
+      // One-shot: the wanted board is open (or opening) now, so nothing should keep chasing it
+      // and re-opening it from the local database on later relay events.
+      wantedBoardId = "";
+      stopBootstrapRetry();
       window.dispatchEvent(new CustomEvent("mn:deep-link", { detail: { boardId } }));
     }
   } catch {
@@ -961,57 +1836,131 @@ async function bootstrapBoard(boardId) {
 
 async function relayConnect() {
   const relay = relayUrl();
-  if (relayEvents || !relay) return;
+  if (relayEvents || relayConnecting || !relay) return;
+  relayConnecting = true;
   try {
-    const config = await (await fetch(`${relay}/config`)).json();
-    relayAuthMode = config.auth === "open" ? "open" : "required";
-  } catch {
-    relayAuthMode = "open";
-  }
-  if (relayAuthMode === "required" && !relayToken()) return;
-  if (relayEvents || relayUrl() !== relay) return;
-  try {
+    try {
+      const config = await (await fetch(`${relay}/config`)).json();
+      relayAuthMode = config.auth === "open" ? "open" : "required";
+    } catch {
+      relayAuthMode = "open";
+    }
+    if (relayAuthMode === "required" && !relayToken()) return;
+    if (relayEvents || relayUrl() !== relay) return;
     const token = relayToken();
     const url = `${relay}/events?tab=${encodeURIComponent(clientId)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
-    relayEvents = new EventSource(url);
-    relayEvents.addEventListener("open", () => {
+    const source = new EventSource(url);
+    relayEvents = source;
+    connectedRelayUrl = relay;
+    connectedRelayToken = token;
+    source.addEventListener("open", () => {
+      if (relayEvents !== source) return;
+      relayRetryCount = 0;
+      relayRetryWarned = false;
       dispatchPresenceStatus({ mode: "relay", connected: true });
+      dispatchRelayStatus(true);
       announceProfile();
       bootstrapWantedBoard();
+      // Publish the current board as soon as the stream is live so friends can see it.
+      publishBoardSnapshot();
     });
-    relayEvents.addEventListener("error", () => {
+    source.addEventListener("error", () => {
       dispatchPresenceStatus({ mode: "relay", connected: false });
+      dispatchRelayStatus(false);
+      if (source.readyState !== EventSource.CLOSED) return;
+      // The browser will not retry a CLOSED stream (bad token, dead relay): drop it and
+      // recreate it ourselves with backoff.
+      source.onopen = null;
+      source.onerror = null;
+      source.onmessage = null;
+      try {
+        source.close();
+      } catch {
+        /* already closed */
+      }
+      if (relayEvents === source) relayEvents = null;
+      scheduleRelayReconnect();
     });
-    relayEvents.addEventListener("presence", (event) => {
+    source.addEventListener("presence", (event) => {
       try {
         upsertRemote(JSON.parse(event.data));
       } catch {
         /* malformed presence payload */
       }
     });
-    relayEvents.addEventListener("board", onRelayBoard);
-    relayEvents.addEventListener("chat", (event) => {
+    source.addEventListener("board", onRelayBoard);
+    source.addEventListener("chat", (event) => {
       try {
         handleChatData(JSON.parse(event.data));
       } catch {
         /* malformed chat payload */
       }
     });
-    queueBoardSnapshot();
   } catch {
     relayEvents = null;
+    dispatchRelayStatus(false);
+  } finally {
+    relayConnecting = false;
   }
+}
+
+function cancelRelayRetry() {
+  if (relayRetryTimer) window.clearTimeout(relayRetryTimer);
+  relayRetryTimer = 0;
+}
+
+// EventSource only auto-reconnects while it is CONNECTING; once the browser gives up (CLOSED)
+// the stream stays dead until something recreates it. Keep retrying at a capped delay for as
+// long as a relay is configured: a long outage must not end live sync for the session.
+function scheduleRelayReconnect() {
+  if (relayRetryTimer) return;
+  const relay = relayUrl();
+  if (!relay) return;
+  if (relayRetryCount >= RELAY_RETRY_MAX && !relayRetryWarned) {
+    relayRetryWarned = true;
+    window.dispatchEvent(
+      new CustomEvent("mn:toast", {
+        detail: {
+          message: "Live sync lost the relay connection. Retrying in the background.",
+        },
+      })
+    );
+  }
+  relayRetryUrl = relay;
+  relayRetryCount += 1;
+  const delay = Math.min(1000 * Math.min(relayRetryCount, 5), 5000);
+  relayRetryTimer = window.setTimeout(() => {
+    relayRetryTimer = 0;
+    if (relayUrl() !== relayRetryUrl) return;
+    if (relayEvents) return;
+    relayConnect();
+  }, delay);
 }
 
 function reconnectRelay() {
   pendingRemote = null;
+  cancelRelayRetry();
+  relayRetryCount = 0;
+  // Content published to the previous relay does not count for the new one, but the last known
+  // synced document is still a valid merge base: a transient outage must not turn a reconnect
+  // into a whole-board overwrite of unsynced local edits.
+  lastPublishedContent.clear();
+  pendingBoardBaseRev.clear();
+  // Remember the endpoint we are switching to so unrelated settings changes later compare
+  // equal and do not tear the stream down again.
+  connectedRelayUrl = relayUrl();
+  connectedRelayToken = relayToken();
+  if (relayEvents) dispatchRelayStatus(false);
+  const source = relayEvents;
+  relayEvents = null;
   try {
-    relayEvents?.close();
+    source?.close();
   } catch {
     /* already closed */
   }
-  relayEvents = null;
   relayConnect();
+  // A connect was already in flight for the previous URL and will bail out; retry the new one.
+  if (relayConnecting && !relayEvents) scheduleRelayReconnect();
 }
 
 function shareBoard() {
@@ -1237,11 +2186,15 @@ export function initPresence() {
       window.__KHAOYU_TAB__ ||
       sessionStorage.getItem("mn.webTab") ||
       crypto.randomUUID();
+    sessionStorage.setItem("mn.webTab", clientId);
   } catch {
     clientId = `tab-${Math.random().toString(36).slice(2)}`;
   }
 
   knownBoardIds = new Set((state.boards || []).map((entry) => entry.id).filter(Boolean));
+  lastSyncedBoardId = state.board?.id || "";
+  lastChatBoardId = state.board?.id || "";
+  cursorBoardId = state.board?.id || "";
 
   try {
     wantedBoardId = new URLSearchParams(window.location.search).get("board") || "";
@@ -1253,9 +2206,13 @@ export function initPresence() {
   window.addEventListener("mn:deep-link", (event) => {
     const boardId = String(event.detail?.boardId || "");
     if (!boardId) return;
+    // Existing boards are opened directly by deep-links.js. Only a board this device does not
+    // have yet needs the wanted-board download flow; chasing every link event re-opens boards
+    // from stale local copies.
+    if ((state.boards || []).some((entry) => entry.id === boardId)) return;
     wantedBoardId = boardId;
     restartBootstrapRetry();
-    if (!(state.boards || []).some((entry) => entry.id === boardId)) void bootstrapBoard(boardId);
+    void bootstrapBoard(boardId);
   });
   window.addEventListener("mn:board-missing", (event) => {
     const boardId = String(event.detail?.boardId || "");
@@ -1344,30 +2301,14 @@ export function initPresence() {
 
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   window.addEventListener("beforeunload", sendLeave);
+  window.addEventListener("pagehide", sendLeave);
+  window.addEventListener("resize", invalidateViewportRect, { passive: true });
   subscribe((kind) => {
     if (kind === "boards" || kind === "board") {
-      const currentIds = new Set((state.boards || []).map((entry) => entry.id).filter(Boolean));
-      if (kind === "board" && state.board?.id) currentIds.add(state.board.id);
-      if (kind === "boards") {
-        const removedIds = [...knownBoardIds].filter((id) => !currentIds.has(id));
-        const relay = relayUrl();
-        for (const removedId of removedIds) {
-          if (!isSharedBoard(removedId)) continue;
-          if (relay) {
-            try {
-              fetch(`${relay}/board-delete`, {
-                method: "POST",
-                headers: relayHeaders(),
-                body: JSON.stringify({ tab: clientId, boardId: removedId }),
-                keepalive: true,
-              }).catch(() => {});
-            } catch {
-              /* relay unreachable */
-            }
-          }
-          removeSharedBoard(removedId);
-        }
-      }
+      // The open board is always local, whichever notification this is: a transient board list
+      // refresh that omits it must not look like a removal.
+      const currentIds = currentBoardIds();
+      if (kind === "boards") noteBoardList(currentIds);
       knownBoardIds = currentIds;
     }
     if (
@@ -1378,9 +2319,32 @@ export function initPresence() {
       stopBootstrapRetry();
     }
     if (kind === "board") {
-      chatSeen.clear();
-      messagesEl?.replaceChildren();
+      const boardId = state.board?.id || "";
+      if (boardId !== cursorBoardId) {
+        // World coordinates belong to the board they were taken on: never replay them under
+        // another board id from the heartbeat.
+        cursorBoardId = boardId;
+        pendingPoint = null;
+        lastSentPoint = null;
+        if (pendingTimer) {
+          window.clearTimeout(pendingTimer);
+          pendingTimer = 0;
+        }
+      }
+      if (publishRetry && publishRetry.boardId !== boardId) cancelPublishRetry();
+      if (boardId !== lastChatBoardId) {
+        lastChatBoardId = boardId;
+        chatSeen.clear();
+        messagesEl?.replaceChildren();
+      }
       renderMembers();
+      if (boardId && boardId !== lastSyncedBoardId) {
+        lastSyncedBoardId = boardId;
+        // openBoard just reloaded this board from disk: a revision applied to the previous
+        // in-memory copy must not make the relay's current snapshot look already seen.
+        forgetBoardRev(boardId);
+        void syncOpenedBoard(boardId);
+      }
     }
     if (
       (kind === "board" || kind === "geometry") &&
@@ -1394,27 +2358,26 @@ export function initPresence() {
     }
     if (kind === "save") queueBoardSnapshot();
     if (
-      (kind === "board" || kind === "geometry") &&
+      (kind === "save" || kind === "board") &&
       pendingRemote &&
-      !state.editing &&
-      state.board &&
-      pendingRemote.boardId === state.board.id
+      !isEditing() &&
+      !state.dirty
     ) {
-      const pending = pendingRemote;
-      pendingRemote = null;
-      const stillNewer =
-        !Number(pending.updatedAt) || Number(pending.updatedAt) > (Number(state.board.updatedAt) || 0);
-      if (stillNewer) {
-        void applyRelaySnapshot(pending.boardId).then((applied) => {
-          if (!applied && state.editing && state.board?.id === pending.boardId && !pendingRemote) {
-            pendingRemote = pending;
-          }
-        });
-      }
+      void processPendingRemote();
+    }
+    // A deferred board delete retries as soon as a save or board change leaves the board clean.
+    if (
+      (kind === "save" || kind === "board") &&
+      pendingRemoval &&
+      !removalBlocked(pendingRemoval.boardId)
+    ) {
+      void processPendingRemoval();
     }
   });
   window.addEventListener("mn:settings-changed", () => {
-    reconnectRelay();
+    // Reconnect only when the relay endpoint itself changed: theme, profile and other
+    // settings must not tear down a healthy stream.
+    if (relayUrl() !== connectedRelayUrl || relayToken() !== connectedRelayToken) reconnectRelay();
     void refreshSelfAvatar().then(() => {
       announceProfile();
       renderMembers();
@@ -1425,14 +2388,16 @@ export function initPresence() {
     bootstrapWantedBoard();
   });
   window.addEventListener("mn:relay-sync-now", () => {
-    publishBoardSnapshot({ allowWhileEditing: true });
+    // An explicit sync must publish even when the content did not change.
+    publishBoardSnapshot({ force: true });
   });
   let heartbeatTicks = 0;
   window.setInterval(() => {
     heartbeatTicks += 1;
-    // Re-announce profile periodically so a friend who never moves the mouse stays listed.
-    if (heartbeatTicks % 6 === 0) announceProfile();
     const point = pendingPoint || lastSentPoint;
+    // Re-announce the profile periodically, and every tick while there is no cursor to repeat,
+    // so an idle friend stays listed in the members panel.
+    if (heartbeatTicks % 6 === 0 || !point) announceProfile();
     if (!state.board || !point) return;
     pendingPoint = point;
     flushPending({ heartbeat: true });
