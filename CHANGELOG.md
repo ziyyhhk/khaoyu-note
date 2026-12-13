@@ -11,6 +11,46 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-13
+
+### Multiplayer
+
+- Instant shared-board updates: edits publish every 250 ms, including while a card editor is
+  open, so cards, notes and typing appear on the friend's screen right away.
+- Board updates are ordered by a server-assigned revision instead of wall-clock time, so a
+  friend with a skewed clock can no longer have edits silently dropped. Out-of-order and
+  duplicate snapshots are ignored per board.
+- Offline edits are three-way merged with the relay copy on reconnect: local changes, remote
+  changes and deletions on both sides survive instead of one whole board replacing the other.
+- Deleted shared boards stay deleted: only the board's owner propagates a deletion, the relay
+  drops the snapshot and chat, and friends remove their downloaded copy after a debounce.
+- New boards are announced to every connected friend (not only to clients without a board),
+  and a board is published when it is opened, so a fresh board shows up without an edit.
+- Presence is global across boards: friends stay in the member list while viewing another
+  board (their cursor is hidden), and a heartbeat keeps idle members listed. Presence survives
+  transient relay drops and backgrounded windows (members 2 minutes, cursors 6 seconds).
+- Uploaded avatars travel with presence, tab identity persists per session, and a stale cursor
+  point is no longer replayed on the next board.
+- Cursor latency: 30 Hz sends, cached viewport rect, throttled member-list renders and no
+  keepalive per move. Measured on the two-context suite: cursor roundtrip p95 about 5 ms, card
+  placement visible in about 265 ms, typing visible in about 183 ms.
+- Relay reconnects keep retrying in the background after a long outage instead of giving up
+  after five attempts.
+
+### Reliability
+
+- Host LAN relay is supervised: it restarts with backoff after a crash, refuses to report
+  "Hosting" when another process owns the port, and the Account page shows hosting and
+  reconnecting state from status events.
+- Relay persistence is serialized, flushed on shutdown, rejects boards over 4 MB instead of
+  acknowledging them, and reports a clear error when the port is taken.
+- Web host presence matches the relay: optional coordinates, retention, cross-board broadcast
+  and board revisions.
+- Autosave could deadlock on the web path after a second keystroke; fixed. Undo no longer
+  reverts a friend's applied change, and switching boards quickly keeps the last clicked board.
+- Focused table cells count as editing, so a remote update can no longer destroy the caret in
+  the middle of typing.
+
 ## [0.47.4] - 2026-12-12
 
 ### Fixes
