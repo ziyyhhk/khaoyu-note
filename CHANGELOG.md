@@ -11,6 +11,31 @@ from it without copying a commit list.
 
 ## [Unreleased]
 
+## [0.48.1] - 2026-12-13
+
+### Fixes
+
+- Large boards sync live again: the relay no longer rejects board snapshots over 4 MB (it
+  broadcasts them live and skips only disk persistence for those), and board publishes no
+  longer use `keepalive`, which Chromium rejects for bodies over about 64 KB — image boards
+  previously never reached friends.
+- Relay epoch: the relay persists an epoch id and sends it with its config, board snapshots
+  and board events. When a relay's data file is recreated (revisions restart at 1), clients
+  reset their cached revisions on the epoch change, so edits keep propagating instead of being
+  ignored as "already seen".
+- Disconnecting really disconnects: clearing the relay address (Disconnect button) now clears
+  the saved token, closes the stream and empties the member list immediately, instead of
+  leaving ghost friends listed for up to two minutes.
+- Board-open ordering: revisions are checked before wall-clock time, and a reopened board
+  with unsynced local edits publishes them on top of the relay revision instead of being
+  overwritten. A failed snapshot fetch now retries instead of dropping the update, a failed
+  apply no longer consumes the revision, and publish retries survive board switches.
+- Cursor correctness: profile announces carry coordinates for older relays, profile-only and
+  heartbeat payloads never refresh a cursor position, and the web host preserves the
+  heartbeat flag like the relay does, so idle cursors expire consistently.
+- Host LAN relay data is pinned to a stable app-data file, so restarts and updates keep board
+  history and revisions.
+
 ## [0.48.0] - 2026-12-13
 
 ### Multiplayer

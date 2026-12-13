@@ -2,8 +2,9 @@
 // board and publishes it; page B (a separate profile with no such board) opens the share link and
 // downloads it automatically. B then edits while A is "away", and A picks the change up live.
 // Later phases cover server revisions (stale-base conflicts), edits made while a card editor is
-// open, offline edits that must win over a remote snapshot, presence across boards, and presence
-// retention after a disconnect.
+// open, offline edits that must win over a remote snapshot, presence across boards, presence
+// retention after a disconnect, disconnect clearing members, and a relay data reset (epoch
+// change: a fresh data file restarts revisions at low numbers).
 import { spawn } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
@@ -65,15 +66,21 @@ const relayPort = await new Promise((resolve, reject) => {
 const relayBase = `http://127.0.0.1:${relayPort}`;
 // Isolated relay data: the default file holds real boards, and auto-downloading them into both
 // profiles churns the board list (and can trigger board-delete propagation) mid-test.
-const relayDataFile = path.join(os.tmpdir(), `khaoyu-relay-sync-${Date.now()}.json`);
-const relay = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
-  cwd: root,
-  env: { ...process.env, PORT: String(relayPort), RELAY_DATA_FILE: relayDataFile },
-  stdio: ["ignore", "pipe", "pipe"],
-});
+let relayDataFile = path.join(os.tmpdir(), `khaoyu-relay-sync-${Date.now()}.json`);
+let relay = null;
 let relayLog = "";
-relay.stdout.on("data", (chunk) => (relayLog += chunk.toString()));
-relay.stderr.on("data", (chunk) => (relayLog += chunk.toString()));
+
+function spawnRelay(dataFile) {
+  relay = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
+    cwd: root,
+    env: { ...process.env, PORT: String(relayPort), RELAY_DATA_FILE: dataFile },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  relay.stdout.on("data", (chunk) => (relayLog += chunk.toString()));
+  relay.stderr.on("data", (chunk) => (relayLog += chunk.toString()));
+  return relay;
+}
+spawnRelay(relayDataFile);
 
 async function waitForRelay() {
   for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -84,6 +91,46 @@ async function waitForRelay() {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(`relay did not start:\n${relayLog}`);
+}
+
+// Restart helpers for the data-reset scenario: stop the relay, wait for its port to free, then
+// start it again on the same port with a fresh data file (a new relay epoch, revisions from 1).
+async function waitForPortFree(port, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const free = await new Promise((resolve) => {
+      const probeSocket = net.createServer();
+      probeSocket.once("error", () => resolve(false));
+      probeSocket.listen(port, "127.0.0.1", () => probeSocket.close(() => resolve(true)));
+    });
+    if (free) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(100);
+  }
+}
+
+async function stopRelay() {
+  if (!relay || relay.exitCode !== null || relay.signalCode !== null) return;
+  const exited = new Promise((resolve) => relay.once("exit", resolve));
+  relay.kill();
+  await Promise.race([exited, sleep(3000)]);
+  if (relay.exitCode === null && relay.signalCode === null) {
+    relay.kill("SIGKILL");
+    await Promise.race([exited, sleep(1000)]);
+  }
+}
+
+async function restartRelayWithFreshData() {
+  const freshDataFile = path.join(os.tmpdir(), `khaoyu-relay-sync-reset-${Date.now()}.json`);
+  await stopRelay();
+  // Restarting on the same port after it frees keeps both pages pointed at the same address;
+  // waitForRelay below fails loudly with the relay log if the port never frees.
+  await waitForPortFree(relayPort);
+  relayLog = "";
+  relayDataFile = freshDataFile;
+  spawnRelay(freshDataFile);
+  await waitForRelay();
+  return freshDataFile;
 }
 
 function sleep(ms) {
@@ -554,6 +601,96 @@ try {
     "A keeps showing B within the presence grace window after B's relay stream drops",
     retained,
     bTab
+  );
+
+  // ------------------------------------------- disconnect clears members
+  // The retention check above covers the friend's stream dropping (A keeps showing B). This is
+  // the other direction: A itself disconnects by clearing its relay address, so A must drop its
+  // cached member list instead of showing friends it can no longer hear. A's syncUrl is restored
+  // afterwards so later phases keep using the relay.
+  let aListsBBeforeDisconnect = false;
+  try {
+    await pageA.waitForFunction(
+      (tab) =>
+        Boolean(document.querySelector(`.mn-presence-member[data-member-id="${tab}"]:not(.is-self)`)),
+      bTab,
+      { timeout: 10000 }
+    );
+    aListsBBeforeDisconnect = true;
+  } catch {}
+  await setRelayUrl(pageA, "");
+  let aClearedBOnDisconnect = false;
+  try {
+    await pageA.waitForFunction(
+      (tab) =>
+        !document.querySelector(`.mn-presence-member[data-member-id="${tab}"]:not(.is-self)`),
+      bTab,
+      { timeout: 3000 }
+    );
+    aClearedBOnDisconnect = true;
+  } catch {}
+  check(
+    "clearing A's relay address removes B from A's member list within 3s",
+    aListsBBeforeDisconnect && aClearedBOnDisconnect,
+    `before=${aListsBBeforeDisconnect} tab=${bTab}`
+  );
+  await setRelayUrl(pageA, relayBase);
+
+  // ------------------------------------------- relay data reset (epoch change)
+  // Kill the relay and restart it on the same port with a fresh data file: revisions restart at
+  // low numbers while both pages still cache the old relay's high revisions in ky.boardRevs.
+  // Only an epoch-aware reset of those caches lets B accept A's next edit. This runs after the
+  // shared board has been published many times above, so B's cached rev is well above anything
+  // the fresh relay assigns to its first reconnect publishes.
+  await pageB
+    .evaluate(async (id) => {
+      const store = await import("/js/store.js");
+      await store.openBoard(id);
+    }, boardId)
+    .catch(() => {});
+  let bBackOnSharedBoard = false;
+  try {
+    await pageB.waitForFunction(
+      async (id) => (await import("/js/store.js")).state.board?.id === id,
+      boardId,
+      { timeout: 10000 }
+    );
+    bBackOnSharedBoard = true;
+  } catch {}
+  const bRevBeforeReset = await boardRevOf(pageB, boardId);
+  await restartRelayWithFreshData();
+  await setRelayUrl(pageA, relayBase);
+  await setRelayUrl(pageB, relayBase);
+  // Best effort: wait until the fresh relay holds a snapshot again (a reconnect publish), so
+  // both pages have re-established their streams before the decisive edit.
+  await waitForRelayBoard(boardId, () => true, "shared board on the fresh relay", 10000);
+  const resetCardText = `After relay reset ${Date.now()}`;
+  const resetCardId = await pageA.evaluate(async (text) => {
+    const store = await import("/js/store.js");
+    const actions = await import("/js/actions.js");
+    const card = actions.addCardAtCenter("note");
+    card.text = text;
+    store.markDirty("board");
+    await store.saveNow();
+    return card.id;
+  }, resetCardText);
+  let bSawResetEdit = false;
+  try {
+    await pageB.waitForFunction(
+      async ({ id, text }) => {
+        const store = await import("/js/store.js");
+        return store.state.board?.cards?.some((card) => card.id === id && card.text === text);
+      },
+      { id: resetCardId, text: resetCardText },
+      { timeout: 10000 }
+    );
+    bSawResetEdit = true;
+  } catch {}
+  const bRevAfterReset = await boardRevOf(pageB, boardId);
+  check(
+    "page B sees A's edit after the relay restarts with fresh data despite cached high revisions",
+    bBackOnSharedBoard && bSawResetEdit,
+    `revBeforeReset=${bRevBeforeReset} revAfter=${bRevAfterReset} card=${resetCardId}`
   );
 
   // Third phase: a fresh profile opens the plain preview URL (no ?board= param) and receives a

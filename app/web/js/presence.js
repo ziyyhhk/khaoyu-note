@@ -33,6 +33,7 @@ const CHANNEL_NAME = "khaoyu-presence";
 const SHARED_BOARDS_KEY = "ky.sharedBoards";
 const BOARD_REVS_KEY = "ky.boardRevs";
 const BOARD_REVS_ORIGIN_KEY = "ky.boardRevsOrigin";
+const RELAY_EPOCHS_KEY = "ky.relayEpochs";
 const PUBLISH_RETRY_DELAYS = [500, 1000, 2000, 5000];
 const PUBLISH_RETRY_MAX_MS = 30000;
 const RELAY_RETRY_MAX = 5;
@@ -278,6 +279,58 @@ function resetBoardRev(boardId) {
   }
 }
 
+function loadRelayEpochs() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RELAY_EPOCHS_KEY) || "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function relayEpoch(origin) {
+  const key = String(origin || relayOrigin() || "");
+  if (!key) return "";
+  const value = loadRelayEpochs()[key];
+  return value == null ? "" : String(value);
+}
+
+// The relay reports an epoch that changes when its data file is recreated. A changed epoch means
+// revision numbering restarted, so any revision or merge base remembered from the old incarnation
+// of the same origin would wrongly reject (or merge against) the new relay's snapshots.
+function noteRelayEpoch(origin, epoch) {
+  if (epoch == null) return;
+  const key = String(origin || relayOrigin() || "");
+  const value = String(epoch);
+  if (!key || !value) return;
+  const previous = relayEpoch(key);
+  if (previous === value) return;
+  if (previous) {
+    const prefix = `${key}\u0000`;
+    for (const appliedKey of [...appliedRevs.keys()]) {
+      if (appliedKey.startsWith(prefix)) appliedRevs.delete(appliedKey);
+    }
+    try {
+      if (storedRevOrigin() === key) {
+        localStorage.removeItem(BOARD_REVS_KEY);
+        localStorage.removeItem(BOARD_REVS_ORIGIN_KEY);
+      }
+    } catch {
+      /* storage unavailable */
+    }
+    lastSyncedBoards.clear();
+    lastPublishedContent.clear();
+  }
+  try {
+    const epochs = loadRelayEpochs();
+    epochs[key] = value;
+    localStorage.setItem(RELAY_EPOCHS_KEY, JSON.stringify(epochs));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 function isEditing() {
   try {
     return Boolean(editingCardId());
@@ -430,6 +483,13 @@ function removeRemote(id) {
   renderMembers();
 }
 
+function clearRemoteMembers() {
+  for (const entry of remotes.values()) entry.el?.remove();
+  remotes.clear();
+  membersSignature = "";
+  renderMembers();
+}
+
 function upsertRemote(data) {
   if (!data || typeof data !== "object") return;
   const id = String(data.tab || "");
@@ -442,10 +502,12 @@ function upsertRemote(data) {
   const y = Number(data.y);
   const hasCoords =
     data.x != null && data.y != null && Number.isFinite(x) && Number.isFinite(y);
-  // Profile-only payloads carry no finite coordinates: they still create/update the member
-  // entry below without touching its cursor position. Keep the entry even when the remote
-  // is on another board: the member list shows everyone, while positionRemote hides their
-  // cursor until both sides view the same board.
+  // Profile-only/cursorless payloads may carry x/y only so older relays accept them: never
+  // treat those coordinates as cursor movement. They still create/update the member entry
+  // below (updatedAt, boardId, name, color, avatar) without touching x/y/cursorAt. Keep the
+  // entry even when the remote is on another board: the member list shows everyone, while
+  // positionRemote hides their cursor until both sides view the same board.
+  const noCursor = Boolean(data.profileOnly || data.cursorless);
   let entry = remotes.get(id);
   const color = data.color ? safeColor(data.color) : entry?.color || safeColor(data.color);
   const name = data.name ? String(data.name).slice(0, 40) : entry?.name || "Guest";
@@ -488,8 +550,12 @@ function upsertRemote(data) {
     };
     remotes.set(id, entry);
   }
-  if ("boardId" in data) entry.boardId = String(data.boardId || "");
-  if (hasCoords && !data.heartbeat) {
+  // A profile-only payload carries boardId:"" when the sender has no board open: it must not
+  // erase the board this member was last seen on. Only a non-empty boardId, or a cursor-bearing
+  // payload's boardId, may replace entry.boardId.
+  const payloadBoardId = String(data.boardId || "");
+  if (payloadBoardId || (hasCoords && !noCursor)) entry.boardId = payloadBoardId;
+  if (hasCoords && !data.heartbeat && !noCursor) {
     entry.x = x;
     entry.y = y;
     entry.cursorAt = Date.now();
@@ -820,12 +886,15 @@ function transportSendProfile(data) {
 
 function announceProfile() {
   const { name, color } = selfIdentity();
+  const point = lastSentPoint ?? pendingPoint ?? { x: 0, y: 0 };
   transportSendProfile({
     tab: clientId,
     boardId: state.board?.id || "",
     name,
     color,
     avatar: selfAvatarData || undefined,
+    x: point.x,
+    y: point.y,
     profileOnly: true,
   });
 }
@@ -932,10 +1001,12 @@ async function fetchBoardSnapshot(boardId) {
     if (response.status === 404) return { data: null, rev: 0, updatedAt: 0, missing: true };
     if (!response.ok) return null;
     const snapshot = await response.json();
+    noteRelayEpoch(relayOrigin(), snapshot?.epoch);
     return {
       data: snapshot?.data || null,
       rev: Number(snapshot?.rev) || 0,
       updatedAt: Number(snapshot?.updatedAt) || 0,
+      epoch: String(snapshot?.epoch || ""),
       missing: false,
     };
   } catch {
@@ -972,7 +1043,10 @@ function rememberSyncedBoard(boardId, board) {
 function publishBoardData(board, options = {}) {
   const relay = relayUrl();
   if (!board || !board.id || !relay) return Promise.resolve(false);
-  if (relayAuthMode === "required" && !relayToken()) return Promise.resolve(false);
+  if (relayAuthMode === "required" && !relayToken()) {
+    schedulePublishRetry(board);
+    return Promise.resolve(false);
+  }
   const boardId = board.id;
   const origin = relayOrigin();
   const baseRev = options.baseRev != null ? Number(options.baseRev) || 0 : boardRev(boardId);
@@ -983,17 +1057,18 @@ function publishBoardData(board, options = {}) {
     return Promise.resolve(false);
   }
   addSharedBoard(boardId);
+  // No keepalive on this fetch: Chromium/WebView2 reject keepalive bodies over ~64KB, which
+  // would silently drop every publish of an image-heavy board.
   return fetch(`${relay}/board`, {
     method: "POST",
     headers: relayHeaders(),
     body: JSON.stringify({
       tab: clientId,
       boardId,
-      updatedAt: Date.now(),
+      updatedAt: Number(board.updatedAt) || Date.now(),
       baseRev,
       data: board,
     }),
-    keepalive: true,
   })
     .then(async (response) => {
       if (response.status === 409) {
@@ -1212,7 +1287,9 @@ function notifyPresenceSyncError(message) {
   }
 }
 
-// One retry slot: only the board that is still open is retried, and a board switch cancels it.
+// One retry slot: the captured board is retried even if the user switches boards meanwhile.
+// Cancellation happens on success, conflict, or deletion in the publish paths -- a board switch
+// alone no longer cancels it.
 function cancelPublishRetry(boardId = "") {
   if (!publishRetry) return;
   if (boardId && publishRetry.boardId !== boardId) return;
@@ -1225,10 +1302,11 @@ function schedulePublishRetry(board) {
   if (!boardId || !relayUrl()) return;
   if (publishRetry && publishRetry.boardId !== boardId) cancelPublishRetry();
   if (!publishRetry) {
-    publishRetry = { boardId, attempt: 0, startedAt: Date.now(), timer: 0 };
+    publishRetry = { boardId, board, attempt: 0, startedAt: Date.now(), timer: 0 };
     notifyPresenceSyncError("Live sync could not publish this board. Retrying…");
   }
   const retry = publishRetry;
+  retry.board = board;
   if (retry.timer) return;
   if (Date.now() - retry.startedAt > PUBLISH_RETRY_MAX_MS) {
     cancelPublishRetry();
@@ -1242,11 +1320,8 @@ function schedulePublishRetry(board) {
   retry.timer = window.setTimeout(() => {
     retry.timer = 0;
     if (publishRetry !== retry) return;
-    if (!state.board || state.board.id !== boardId) {
-      cancelPublishRetry();
-      return;
-    }
-    void publishBoardData(state.board).then((ok) => {
+    const retryBoard = retry.board || board;
+    void publishBoardData(retryBoard).then((ok) => {
       // A skipped publish (identical content) schedules nothing: drop the stale retry so it
       // cannot block or prematurely expire the next one.
       if (!ok && publishRetry === retry && !retry.timer) cancelPublishRetry();
@@ -1298,7 +1373,7 @@ async function applyRemoteSnapshot(boardId, remote, generation = 0) {
   const applied = await applyRemoteBoard(remote.data);
   if (!isApplyCurrent(boardId, gen)) return false;
   if (remoteBoard) rememberSyncedBoard(boardId, remoteBoard);
-  setBoardRev(boardId, remote.rev);
+  if (applied) setBoardRev(boardId, remote.rev);
   // Only a real merge (preserved editor text or local edits) needs to be pushed back; an
   // identical board would just bounce the same content around the relay.
   if (applied && state.dirty && state.board?.id === boardId) scheduleMergedPublish();
@@ -1355,15 +1430,18 @@ function deferRemote(boardId, rev) {
   }
 }
 
-// Shared newer-wins rule: the relay revision orders snapshots. The wall clock only breaks ties
-// when the relay sends no revision, so a skewed clock can never discard a friend's newer edit.
-// When both sides changed since the last synced base, a three-way merge replaces newer-wins.
+// Shared newer-wins rule: the relay revision orders snapshots. For rev-less relays the fetched
+// snapshot's content decides instead of a skewed wall clock, so a friend's newer edit is never
+// discarded by clock comparison. When both sides changed since the last synced base, a
+// three-way merge replaces newer-wins.
 async function reconcileRemote(boardId, remote, generation = 0) {
+  // A new relay epoch resets revision state first, so a snapshot whose rev is lower than the old
+  // incarnation's stored rev is not mistaken for already-seen content.
+  noteRelayEpoch(relayOrigin(), remote?.epoch);
   if (!state.board || state.board.id !== boardId) return false;
   const gen = generation || beginApply(boardId);
   if (!isApplyCurrent(boardId, gen)) return false;
   const remoteRev = Number(remote?.rev) || 0;
-  const remoteAt = Number(remote?.updatedAt) || 0;
   const base = lastSyncedBoards.get(String(boardId));
   const localChanged = Boolean(base) && boardContentKey(state.board) !== boardContentKey(base);
   if (localChanged) {
@@ -1383,11 +1461,14 @@ async function reconcileRemote(boardId, remote, generation = 0) {
     if (remoteRev <= boardRev(boardId)) return false;
     return applyRemoteSnapshot(boardId, remote, gen);
   }
-  if (localBoardUpdatedAt() > remoteAt + CLOCK_SKEW_MS) {
-    publishBoardSnapshot({ baseRev: remoteRev });
-    return false;
+  // Rev-less relay: a skewed wall clock must not reject the fetched snapshot. The editing/dirty
+  // and merge cases are handled above, so differing content applies the remote here instead of
+  // publishing the local copy back over it on a clock comparison.
+  if (boardContentKey(state.board) !== boardContentKey(remote?.data)) {
+    return applyRemoteSnapshot(boardId, remote, gen);
   }
-  return applyRemoteSnapshot(boardId, remote, gen);
+  if (remote.data?.id === boardId) rememberSyncedBoard(boardId, remote.data);
+  return false;
 }
 
 async function handleBoardConflict(boardId, conflict) {
@@ -1421,30 +1502,42 @@ async function handleBoardConflict(boardId, conflict) {
 }
 
 // Board switch/creation: make the board visible to friends even before its first edit, and pull
-// a newer remote copy when the local one is behind. Board open is the one place the wall clock
-// still decides: offline edits (local updatedAt clearly newer) must win over the remote copy.
+// a newer remote copy when the local one is behind. The relay revision decides when one is sent;
+// the wall clock only decides at open for rev-less relays, where offline edits (local updatedAt
+// clearly newer, beyond the skew tolerance) must win over the remote copy.
 async function syncOpenedBoard(boardId) {
   if (!boardId || !relayUrl()) return;
   if (!state.board || state.board.id !== boardId) return;
   const generation = beginApply(boardId);
   const remote = await fetchBoardSnapshot(boardId);
   if (!isApplyCurrent(boardId, generation)) return;
-  if (!remote || !state.board || state.board.id !== boardId) return;
+  if (!remote) {
+    if (state.board?.id === boardId) {
+      deferRemote(boardId, 0);
+      schedulePendingRetry();
+    }
+    return;
+  }
+  if (!state.board || state.board.id !== boardId) return;
   const remoteRev = Number(remote.rev) || 0;
   const remoteAt = Number(remote.updatedAt) || 0;
   if (remote.missing || !remote.data) {
     publishBoardSnapshot({ baseRev: 0 });
     return;
   }
-  if (localBoardUpdatedAt() > remoteAt + CLOCK_SKEW_MS) {
-    publishBoardSnapshot({ baseRev: remoteRev });
-    return;
-  }
   if (remoteRev > 0) {
-    if (remoteRev > boardRev(boardId)) await reconcileRemote(boardId, remote, generation);
+    if (remoteRev > boardRev(boardId)) {
+      await reconcileRemote(boardId, remote, generation);
+    } else if (boardContentKey(state.board) !== boardContentKey(remote.data)) {
+      // Same revision, different content: edits saved locally never reached the relay, so push
+      // them on top of the remote revision instead of dropping them on a clock comparison.
+      publishBoardSnapshot({ baseRev: remoteRev });
+    }
     return;
   }
-  if (remoteAt > localBoardUpdatedAt() + CLOCK_SKEW_MS) {
+  // Rev-less relay only: treat the remote as newer unless the local copy is clearly newer
+  // beyond the skew tolerance; reconcileRemote then applies differing content or defers.
+  if (remoteAt > localBoardUpdatedAt() - CLOCK_SKEW_MS) {
     await reconcileRemote(boardId, remote, generation);
     return;
   }
@@ -1642,6 +1735,7 @@ async function onRelayBoard(event) {
     const data = JSON.parse(event.data);
     const relay = relayUrl();
     if (!relay || !data.boardId) return;
+    noteRelayEpoch(relayOrigin(), data.epoch);
     if (data.removed) {
       const boardId = String(data.boardId);
       // The room is gone: a later recreation starts at rev 1, so the monotonic guard must not
@@ -1673,18 +1767,16 @@ async function onRelayBoard(event) {
       return;
     }
     const rev = Number(data.rev) || 0;
-    const remoteAt = Number(data.updatedAt) || 0;
     if (rev) {
       if (rev <= boardRev(data.boardId)) return;
     }
+    // Rev-less event: the payload carries no content to compare, so fetch below and let
+    // reconcileRemote decide (apply differing content, or defer while editing/dirty) instead
+    // of rejecting the snapshot on a skewed wall-clock comparison here.
     const base = lastSyncedBoards.get(String(data.boardId));
     const localChanged =
       Boolean(base) && boardContentKey(state.board) !== boardContentKey(base);
     if (!localChanged) {
-      if (!rev && remoteAt <= localBoardUpdatedAt()) {
-        // Older relays send no rev: fall back to the wall-clock comparison only in that case.
-        return;
-      }
       if (isEditing() || state.dirty) {
         deferRemote(data.boardId, rev);
         return;
@@ -1698,7 +1790,11 @@ async function onRelayBoard(event) {
     const remote = await fetchBoardSnapshot(data.boardId);
     // A newer event/fetch for this board may have resolved while this one was waiting.
     if (!isApplyCurrent(data.boardId, generation)) return;
-    if (!remote || !remote.data) return;
+    if (!remote || !remote.data) {
+      deferRemote(data.boardId, rev);
+      schedulePendingRetry();
+      return;
+    }
     await reconcileRemote(data.boardId, remote, generation);
   } catch {
     /* relay unreachable; local editing continues */
@@ -1800,6 +1896,7 @@ async function bootstrapBoard(boardId) {
         notifyBootstrapFailure(boardId, "download", downloadMessage);
         throw new Error("bad snapshot");
       }
+      noteRelayEpoch(relayOrigin(), snapshot.epoch);
       try {
         await bridge.saveBoard(snapshot.data.id, JSON.stringify(snapshot.data), null);
         addSharedBoard(boardId);
@@ -1842,10 +1939,15 @@ async function relayConnect() {
     try {
       const config = await (await fetch(`${relay}/config`)).json();
       relayAuthMode = config.auth === "open" ? "open" : "required";
+      noteRelayEpoch(relayOrigin(), config?.epoch);
     } catch {
       relayAuthMode = "open";
     }
-    if (relayAuthMode === "required" && !relayToken()) return;
+    if (relayAuthMode === "required" && !relayToken()) {
+      dispatchRelayStatus(false);
+      scheduleRelayReconnect();
+      return;
+    }
     if (relayEvents || relayUrl() !== relay) return;
     const token = relayToken();
     const url = `${relay}/events?tab=${encodeURIComponent(clientId)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
@@ -1939,6 +2041,7 @@ function scheduleRelayReconnect() {
 
 function reconnectRelay() {
   pendingRemote = null;
+  clearRemoteMembers();
   cancelRelayRetry();
   relayRetryCount = 0;
   // Content published to the previous relay does not count for the new one, but the last known
@@ -2331,7 +2434,6 @@ export function initPresence() {
           pendingTimer = 0;
         }
       }
-      if (publishRetry && publishRetry.boardId !== boardId) cancelPublishRetry();
       if (boardId !== lastChatBoardId) {
         lastChatBoardId = boardId;
         chatSeen.clear();
@@ -2378,6 +2480,7 @@ export function initPresence() {
     // Reconnect only when the relay endpoint itself changed: theme, profile and other
     // settings must not tear down a healthy stream.
     if (relayUrl() !== connectedRelayUrl || relayToken() !== connectedRelayToken) reconnectRelay();
+    if (!relayUrl()) clearRemoteMembers();
     void refreshSelfAvatar().then(() => {
       announceProfile();
       renderMembers();

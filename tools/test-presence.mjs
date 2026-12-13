@@ -1,7 +1,8 @@
 // Live presence over same-origin windows (BroadcastChannel path used by the static preview and
 // the desktop app): a cursor moved in one page appears, labeled, in the other page on the same
 // board. The web-host SSE path is covered by tools/test-web-live.mjs. The live board-sync checks
-// at the end also use a local relay, started here so the earlier window-local checks stay as-is.
+// at the end also use a local relay, started here so the earlier window-local checks stay as-is;
+// the final check covers disconnect clearing members over that relay.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -739,6 +740,75 @@ check(
   "page A still lists page B as a member while B is on another board",
   newBoardInPopover && memberAcrossBoards,
   `popover=${newBoardInPopover} members=${memberAcrossBoards}`
+);
+
+// 5. Disconnect clears members over the relay. Same-context adaptation: both pages also hear
+// each other over BroadcastChannel, and B's channel heartbeats would re-add B on A within one
+// heartbeat of A disconnecting from the relay. Silence B's channel sends (its relay sends are
+// unaffected) so this asserts the relay disconnect path in isolation, as it behaves between
+// separate profiles. The pages share one ky.settings in this context, so clearing A's syncUrl
+// also stops B reading a relay address; B's still-open relay stream does not matter because A
+// closed its own. This is last, so A's syncUrl is not restored afterwards.
+await ensurePresencePanelOpen(pageA);
+await pageB
+  .evaluate(() => {
+    try {
+      Object.defineProperty(BroadcastChannel.prototype, "postMessage", {
+        configurable: true,
+        writable: true,
+        value: function () {},
+      });
+    } catch {}
+  })
+  .catch(() => {});
+let listedBeforeDisconnect = false;
+try {
+  await pageA.waitForFunction(
+    () => {
+      const el = document.querySelector("[data-presence-members]");
+      if (!el) return false;
+      const rows = [...el.querySelectorAll(".mn-presence-member")];
+      return rows.some((row) => !row.classList.contains("is-self"));
+    },
+    null,
+    { timeout: 3000 }
+  );
+  listedBeforeDisconnect = true;
+} catch {}
+await pageA
+  .evaluate(() => {
+    let settings = {};
+    try {
+      settings = JSON.parse(localStorage.getItem("ky.settings") || "{}") || {};
+    } catch {}
+    settings.syncUrl = "";
+    localStorage.setItem("ky.settings", JSON.stringify(settings));
+    window.dispatchEvent(new CustomEvent("mn:settings-changed"));
+  })
+  .catch(() => {});
+let clearedWithin3s = false;
+try {
+  await pageA.waitForFunction(
+    () => {
+      const el = document.querySelector("[data-presence-members]");
+      if (!el) return true;
+      const rows = [...el.querySelectorAll(".mn-presence-member")];
+      if (rows.length) return rows.every((row) => row.classList.contains("is-self"));
+      const lines = (el.innerText || el.textContent || "")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      return lines.length < 2;
+    },
+    null,
+    { timeout: 3000 }
+  );
+  clearedWithin3s = true;
+} catch {}
+check(
+  "clearing the relay address removes page B from page A's members within 3s",
+  listedBeforeDisconnect && clearedWithin3s,
+  `before=${listedBeforeDisconnect} cleared=${clearedWithin3s}`
 );
 
 check("no runtime errors", errors.length === 0, errors.join(" | ").slice(0, 200));
