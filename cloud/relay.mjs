@@ -17,8 +17,10 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const DATA_FILE =
   process.env.RELAY_DATA_FILE || path.join(path.dirname(fileURLToPath(import.meta.url)), "relay-data.json");
 const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+const PRESENCE_TTL_MS = 120_000;
 
-const rooms = new Map(); // boardId -> { clients:Set, presence:Map, board:{updatedAt,data}|null, chat:Array }
+const rooms = new Map(); // boardId -> { clients:Set, board:{data,rev,updatedAt}|null, chat:Array }
+const presenceByTab = new Map(); // tab -> { tab, boardId, name, color, avatar, x, y, lastSeen }
 const lobbyClients = new Set(); // tabbed clients with no board room: they hear about every board
 const sessions = new Map(); // token -> { email, name, picture }
 let googleCerts = null;
@@ -27,7 +29,7 @@ let googleCertsAt = 0;
 function roomFor(boardId) {
   let room = rooms.get(boardId);
   if (!room) {
-    room = { clients: new Set(), presence: new Map(), board: null, chat: [], lastSeen: Date.now() };
+    room = { clients: new Set(), board: null, chat: [], lastSeen: Date.now() };
     rooms.set(boardId, room);
   }
   room.lastSeen = Date.now();
@@ -45,7 +47,11 @@ function loadPersistedBoards() {
       for (const [boardId, snapshot] of Object.entries(boards)) {
         if (!boardId) continue;
         if (!snapshot || typeof snapshot !== "object" || !snapshot.data || typeof snapshot.data !== "object") continue;
-        roomFor(boardId).board = { updatedAt: Number(snapshot.updatedAt) || 0, data: snapshot.data };
+        roomFor(boardId).board = {
+          updatedAt: Number(snapshot.updatedAt) || 0,
+          rev: Number(snapshot.rev) || 0, // older files predate revisions and load as rev 0
+          data: snapshot.data,
+        };
       }
     }
     const chat = parsed?.chat;
@@ -61,45 +67,92 @@ function loadPersistedBoards() {
 
 let persistTimer = null;
 let persistSeq = 0;
+let persistInFlight = null;
+let persistRerun = false;
 let largeSnapshotLogged = false;
 
 function schedulePersist() {
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    void persistBoards();
+    void runPersist();
   }, 800);
   persistTimer.unref?.();
 }
 
+function buildPersistPayload() {
+  const boards = {};
+  const chat = {};
+  for (const [boardId, room] of rooms) {
+    const messages = Array.isArray(room.chat) ? room.chat.slice(-50) : [];
+    // Rooms with neither a board nor chat (a deleted board, for instance) leave no trace on disk.
+    if (!messages.length && !room.board) continue;
+    if (messages.length) chat[boardId] = messages;
+    if (!room.board) continue;
+    let serialized;
+    try {
+      serialized = JSON.stringify(room.board.data);
+    } catch {
+      continue;
+    }
+    if (serialized === undefined) continue;
+    if (Buffer.byteLength(serialized, "utf8") > MAX_SNAPSHOT_BYTES) {
+      if (!largeSnapshotLogged) {
+        largeSnapshotLogged = true;
+        console.error(`Skipping persisted board snapshot larger than 4 MB: ${boardId}`);
+      }
+      continue;
+    }
+    boards[boardId] = { updatedAt: room.board.updatedAt, rev: room.board.rev || 0, data: room.board.data };
+  }
+  return JSON.stringify({ boards, chat });
+}
+
 async function persistBoards() {
   try {
-    const boards = {};
-    const chat = {};
-    for (const [boardId, room] of rooms) {
-      if (Array.isArray(room.chat) && room.chat.length) chat[boardId] = room.chat.slice(-50);
-      if (!room.board) continue;
-      let serialized;
-      try {
-        serialized = JSON.stringify(room.board.data);
-      } catch {
-        continue;
-      }
-      if (serialized === undefined) continue;
-      if (Buffer.byteLength(serialized, "utf8") > MAX_SNAPSHOT_BYTES) {
-        if (!largeSnapshotLogged) {
-          largeSnapshotLogged = true;
-          console.error(`Skipping persisted board snapshot larger than 4 MB: ${boardId}`);
-        }
-        continue;
-      }
-      boards[boardId] = { updatedAt: room.board.updatedAt, data: room.board.data };
-    }
-    const payload = JSON.stringify({ boards, chat });
+    const payload = buildPersistPayload();
     await fs.promises.mkdir(path.dirname(DATA_FILE), { recursive: true });
     const tmpFile = `${DATA_FILE}.tmp-${process.pid}-${++persistSeq}`;
     await fs.promises.writeFile(tmpFile, payload, "utf8");
     await fs.promises.rename(tmpFile, DATA_FILE);
+  } catch (error) {
+    console.error(`Failed to persist relay boards: ${error?.message || error}`);
+  }
+}
+
+// Writes never overlap: a change that lands while one write is in flight only marks a trailing
+// rerun, and that rerun runs after the first write finishes, so the newest state is written last.
+function runPersist() {
+  if (persistInFlight) {
+    persistRerun = true;
+    return persistInFlight;
+  }
+  persistInFlight = (async () => {
+    try {
+      do {
+        persistRerun = false;
+        await persistBoards();
+      } while (persistRerun);
+    } finally {
+      persistInFlight = null;
+    }
+  })();
+  return persistInFlight;
+}
+
+function hasPendingPersist() {
+  return Boolean(persistTimer || persistRerun || persistInFlight);
+}
+
+// Shutdown cannot await a write: persist the current state synchronously so the last debounced
+// board or chat change is not lost when the relay stops.
+function persistBoardsSync() {
+  try {
+    const payload = buildPersistPayload();
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+    const tmpFile = `${DATA_FILE}.tmp-${process.pid}-${++persistSeq}`;
+    fs.writeFileSync(tmpFile, payload, "utf8");
+    fs.renameSync(tmpFile, DATA_FILE);
   } catch (error) {
     console.error(`Failed to persist relay boards: ${error?.message || error}`);
   }
@@ -148,6 +201,29 @@ function broadcastLobby(event, data, exceptTab) {
   for (const client of lobbyClients) {
     if (client.tab === exceptTab) continue;
     if (!writeEvent(client, event, data)) lobbyClients.delete(client);
+  }
+}
+
+// Presence and board metadata are global: every SSE client hears them, whichever room (or the
+// lobby) it sits in. Chat stays room-scoped and keeps using broadcast/broadcastLobby.
+function broadcastAll(event, data, exceptTab) {
+  for (const room of rooms.values()) {
+    for (const client of room.clients) {
+      if (client.tab === exceptTab) continue;
+      if (!writeEvent(client, event, data)) room.clients.delete(client);
+    }
+  }
+  broadcastLobby(event, data, exceptTab);
+}
+
+function replayPresence(client) {
+  for (const entry of presenceByTab.values()) writeEvent(client, "presence", entry);
+}
+
+function replayBoardMeta(client) {
+  for (const [boardId, room] of rooms) {
+    if (!room.board) continue;
+    writeEvent(client, "board", { boardId, rev: room.board.rev || 0, updatedAt: room.board.updatedAt });
   }
 }
 
@@ -244,9 +320,8 @@ const server = http.createServer(async (request, response) => {
         // downloaded on first open.
         lobbyClients.add(client);
         writeEvent(client, "ready", { tab });
-        for (const [roomId, room] of rooms) {
-          if (room.board) writeEvent(client, "board", { boardId: roomId, updatedAt: room.board.updatedAt });
-        }
+        replayPresence(client);
+        replayBoardMeta(client);
         const recentChat = [];
         for (const room of rooms.values()) {
           if (Array.isArray(room.chat)) recentChat.push(...room.chat);
@@ -266,8 +341,8 @@ const server = http.createServer(async (request, response) => {
       const room = roomFor(boardId);
       room.clients.add(client);
       writeEvent(client, "ready", { tab });
-      for (const data of room.presence.values()) writeEvent(client, "presence", data);
-      if (room.board) writeEvent(client, "board", { boardId, updatedAt: room.board.updatedAt });
+      replayPresence(client);
+      replayBoardMeta(client);
       if (Array.isArray(room.chat)) {
         for (const msg of room.chat) writeEvent(client, "chat", msg);
       }
@@ -278,13 +353,8 @@ const server = http.createServer(async (request, response) => {
       request.on("close", () => {
         clearInterval(heartbeat);
         room.clients.delete(client);
-        const known = room.presence.get(tab);
-        if (known && ![...room.clients].some((other) => other.tab === tab)) {
-          room.presence.delete(tab);
-          const leave = { tab, boardId, left: true };
-          broadcast(room, tab, "presence", leave);
-          broadcastLobby("presence", leave, tab);
-        }
+        // Presence is global and outlives this connection: a transient disconnect must not make
+        // the friend vanish. The prune interval expires silent entries after PRESENCE_TTL_MS.
       });
       return;
     }
@@ -296,35 +366,51 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 400, { error: "tab and boardId required" });
         return;
       }
-      const room = roomFor(boardId);
       if (body.left) {
-        room.presence.delete(tab);
-        const leave = { tab, boardId, left: true };
-        broadcast(room, tab, "presence", leave);
-        broadcastLobby("presence", leave, tab);
+        presenceByTab.delete(tab);
+        broadcastAll("presence", { tab, boardId, left: true });
       } else {
-        const x = Number(body.x);
-        const y = Number(body.y);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) {
-          sendJson(response, 400, { error: "finite x and y required" });
-          return;
+        // Heartbeats may carry profile fields only: an idle tab still refreshes lastSeen so it is
+        // not pruned, and an existing entry keeps its last cursor.
+        const hasX = body.x !== undefined && body.x !== null && body.x !== "";
+        const hasY = body.y !== undefined && body.y !== null && body.y !== "";
+        let x;
+        let y;
+        if (hasX || hasY) {
+          x = Number(body.x);
+          y = Number(body.y);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            sendJson(response, 400, { error: "finite x and y required" });
+            return;
+          }
         }
         const avatar =
           typeof body.avatar === "string" && body.avatar.startsWith("data:image/") && body.avatar.length <= 20000
             ? body.avatar
             : "";
+        const existing = presenceByTab.get(tab);
         const data = {
           tab,
           boardId,
           name: String(body.name || "Guest").slice(0, 40),
           color: /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5B6BD6",
           avatar,
-          x,
-          y,
+          lastSeen: Date.now(),
         };
-        room.presence.set(tab, data);
-        broadcast(room, tab, "presence", data);
-        broadcastLobby("presence", data, tab);
+        if (hasX || hasY) {
+          data.x = x;
+          data.y = y;
+        } else if (existing) {
+          data.x = existing.x;
+          data.y = existing.y;
+          if (existing.cursorless) data.cursorless = true;
+        } else {
+          data.x = 0;
+          data.y = 0;
+          data.cursorless = true;
+        }
+        presenceByTab.set(tab, data);
+        broadcastAll("presence", data, tab);
       }
       sendJson(response, 200, { ok: true });
       return;
@@ -338,14 +424,29 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 400, { error: "boardId and board data required" });
         return;
       }
-      const room = roomFor(boardId);
-      if (!room.board || updatedAt > room.board.updatedAt) {
-        room.board = { updatedAt, data: body.data };
-        schedulePersist();
-        broadcast(room, tab, "board", { boardId, updatedAt });
-        broadcastLobby("board", { boardId, updatedAt }, tab);
+      // Reject before the revision is assigned so an oversized board never replaces the snapshot
+      // that persistBoards would refuse to write anyway.
+      let serialized;
+      try {
+        serialized = JSON.stringify(body.data);
+      } catch {
+        serialized = undefined;
       }
-      sendJson(response, 200, { ok: true });
+      if (serialized === undefined || Buffer.byteLength(serialized, "utf8") > MAX_SNAPSHOT_BYTES) {
+        sendJson(response, 413, { error: "board-too-large" });
+        return;
+      }
+      const room = roomFor(boardId);
+      const baseRev = body.baseRev;
+      if (room.board && typeof baseRev === "number" && baseRev < room.board.rev) {
+        sendJson(response, 409, { error: "rev-conflict", rev: room.board.rev, updatedAt: room.board.updatedAt });
+        return;
+      }
+      const rev = (room.board?.rev || 0) + 1;
+      room.board = { data: body.data, rev, updatedAt };
+      schedulePersist();
+      broadcastAll("board", { boardId, rev, updatedAt }, tab);
+      sendJson(response, 200, { ok: true, rev });
       return;
     }
     if (request.method === "POST" && url.pathname === "/board-delete") {
@@ -357,11 +458,13 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       const room = rooms.get(boardId);
-      if (room) room.board = null;
+      if (room) {
+        room.board = null;
+        room.chat = [];
+      }
       schedulePersist();
-      const removed = { boardId, removed: true };
-      if (room) broadcast(room, tab, "board", removed);
-      broadcastLobby("board", removed, tab);
+      const removed = { boardId, rev: 0, removed: true };
+      broadcastAll("board", removed, tab);
       sendJson(response, 200, { ok: true });
       return;
     }
@@ -406,7 +509,12 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 404, { error: "No shared snapshot yet" });
         return;
       }
-      sendJson(response, 200, { boardId: decodeURIComponent(boardMatch[1]), updatedAt: room.board.updatedAt, data: room.board.data });
+      sendJson(response, 200, {
+        boardId: decodeURIComponent(boardMatch[1]),
+        rev: room.board.rev || 0,
+        updatedAt: room.board.updatedAt,
+        data: room.board.data,
+      });
       return;
     }
     sendJson(response, 404, { error: "not found" });
@@ -416,6 +524,17 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
+// Presence is global and survives transient SSE disconnects: an entry is dropped only after it
+// has been silent for PRESENCE_TTL_MS, and every client is told when one expires.
+setInterval(() => {
+  const now = Date.now();
+  for (const [tab, entry] of presenceByTab) {
+    if (now - (Number(entry.lastSeen) || 0) <= PRESENCE_TTL_MS) continue;
+    presenceByTab.delete(tab);
+    broadcastAll("presence", { tab, boardId: entry.boardId, left: true });
+  }
+}, 15_000).unref?.();
+
 // Forget idle rooms so a long-running relay does not grow without bound. Rooms holding a
 // board snapshot or chat history are kept, so sweeping never drops persisted data from memory.
 setInterval(() => {
@@ -424,6 +543,37 @@ setInterval(() => {
     if (!room.clients.size && !room.board && !(Array.isArray(room.chat) && room.chat.length) && now - room.lastSeen > 3600_000) rooms.delete(boardId);
   }
 }, 600_000).unref?.();
+
+let shuttingDown = false;
+function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const pending = hasPendingPersist();
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (pending) persistBoardsSync();
+  process.exit(0);
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+process.on("beforeExit", () => {
+  // An unref'd debounce timer does not keep the process alive; flush it if the loop drains.
+  if (shuttingDown || !persistTimer) return;
+  clearTimeout(persistTimer);
+  persistTimer = null;
+  persistBoardsSync();
+});
+
+server.on("error", (error) => {
+  if (error?.code === "EADDRINUSE") {
+    console.error(`Khaoyu Note live relay: port ${PORT} is already in use; set PORT to a free port.`);
+    process.exit(1);
+  }
+  throw error;
+});
 
 server.listen(PORT, () => {
   console.log(`Khaoyu Note live relay on port ${PORT} (google=${GOOGLE_CLIENT_ID ? "on" : "off"}, token=${RELAY_TOKEN ? "on" : "off"})`);

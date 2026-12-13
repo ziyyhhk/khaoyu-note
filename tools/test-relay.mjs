@@ -5,7 +5,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const results = [];
@@ -25,33 +25,62 @@ const port = await new Promise((resolve, reject) => {
 });
 const base = `http://127.0.0.1:${port}`;
 const dataFile = path.join(os.tmpdir(), `khaoyu-relay-${process.pid}-${Date.now()}.json`);
+// Windows cannot deliver SIGTERM to a child process, so a preload emits the same signal on stdin.
+const triggerFile = path.join(os.tmpdir(), `khaoyu-relay-trigger-${process.pid}-${Date.now()}.mjs`);
+if (process.platform === "win32") {
+  fs.writeFileSync(
+    triggerFile,
+    'process.stdin.setEncoding("utf8");\nprocess.stdin.on("data", (chunk) => {\n  if (String(chunk).includes("shutdown")) process.emit("SIGTERM");\n});\n'
+  );
+}
 
 let server = null;
 let serverLog = "";
+
+function waitForExit(child, timeout = 15000) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  }
+  return new Promise((resolve) => {
+    const fallback = setTimeout(() => resolve({ code: null, signal: null }), timeout);
+    fallback.unref?.();
+    child.once("exit", (code, signal) => {
+      clearTimeout(fallback);
+      resolve({ code, signal });
+    });
+  });
+}
+
 function startServer() {
-  server = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
+  const args = [];
+  if (process.platform === "win32") args.push("--import", pathToFileURL(triggerFile).href);
+  args.push(path.join(root, "cloud", "relay.mjs"));
+  server = spawn(process.execPath, args, {
     cwd: root,
     env: { ...process.env, PORT: String(port), RELAY_DATA_FILE: dataFile },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
   server.stdout.on("data", (chunk) => (serverLog += chunk.toString()));
   server.stderr.on("data", (chunk) => (serverLog += chunk.toString()));
   return server;
 }
 
-async function stopServer() {
-  if (!server || server.exitCode !== null || server.signalCode !== null) return;
+async function stopServer(signal = null) {
+  if (!server || server.exitCode !== null || server.signalCode !== null) {
+    return { code: server?.exitCode ?? null, signal: server?.signalCode ?? null };
+  }
   const current = server;
-  await new Promise((resolve) => {
-    const fallback = setTimeout(resolve, 3000);
-    fallback.unref?.();
-    current.once("exit", () => {
-      clearTimeout(fallback);
-      resolve();
-    });
-    current.kill();
-  });
+  const exited = waitForExit(current);
+  if (signal) current.kill(signal);
+  else current.kill();
+  return exited;
 }
+
+// Seed an old-format data file (no rev) to prove legacy snapshots load as revision 0.
+fs.writeFileSync(
+  dataFile,
+  JSON.stringify({ boards: { legacy: { updatedAt: 111, data: { id: "legacy", title: "Legacy Board" } } }, chat: {} })
+);
 
 startServer();
 
@@ -123,13 +152,37 @@ const post = (pathname, body, tab) =>
 
 let clientB;
 let lobby;
+let clientRoom2;
+let lobbyPresence;
 let clientAfterRestart;
 let lobbyAfterRestart;
 try {
   await waitForServer();
   check("health responds", true);
+  const legacySnapshot = await (await fetch(`${base}/board/legacy`)).json();
+  check(
+    "old data files without rev load as revision 0",
+    legacySnapshot.rev === 0 && legacySnapshot.data?.title === "Legacy Board",
+    JSON.stringify({ rev: legacySnapshot.rev, title: legacySnapshot.data?.title })
+  );
   const config = await (await fetch(`${base}/config`)).json();
   check("config reports open auth without env", config.auth === "open" && config.googleClientId === "");
+
+  // A second relay on the same port must fail loudly instead of hanging or crashing obscurely.
+  const duplicate = spawn(process.execPath, [path.join(root, "cloud", "relay.mjs")], {
+    cwd: root,
+    env: { ...process.env, PORT: String(port), RELAY_DATA_FILE: dataFile },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let duplicateStderr = "";
+  duplicate.stderr.on("data", (chunk) => (duplicateStderr += chunk.toString()));
+  const duplicateExit = await waitForExit(duplicate);
+  check("a second relay on the same port exits with code 1", duplicateExit.code === 1, JSON.stringify(duplicateExit));
+  check(
+    "the port-in-use failure names the port",
+    duplicateStderr.includes("already in use") && duplicateStderr.includes(String(port)),
+    duplicateStderr.trim().split("\n")[0] || "(no stderr)"
+  );
 
   clientB = collectEvents("tab-b");
   await waitFor(clientB.events, (entry) => entry.event === "ready", "ready event");
@@ -227,6 +280,123 @@ try {
     JSON.stringify({ avatarLength: String(badAvatarPresence.data.avatar || "").length })
   );
 
+  // Profile-only heartbeats (no cursor) must still refresh lastSeen, or an idle friend is pruned.
+  const beforeProfileOnly = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlBad",
+    "presence before the profile-only heartbeat"
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const profileOnlyResponse = await post(
+    "/presence",
+    { tab: "tab-a", boardId: "room-1", name: "AlProfile", color: "#805AD5" },
+    "tab-a"
+  );
+  check("profile-only presence post accepted", profileOnlyResponse.ok);
+  const profileOnly = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlProfile",
+    "profile-only presence event"
+  );
+  check(
+    "profile-only presence keeps the last cursor",
+    profileOnly.data.x === 123 && profileOnly.data.y === 243,
+    JSON.stringify({ x: profileOnly.data.x, y: profileOnly.data.y })
+  );
+  check(
+    "profile-only presence refreshes lastSeen",
+    Number(profileOnly.data.lastSeen) > Number(beforeProfileOnly.data.lastSeen),
+    `${beforeProfileOnly.data.lastSeen} -> ${profileOnly.data.lastSeen}`
+  );
+
+  const cursorlessResponse = await post(
+    "/presence",
+    { tab: "tab-cursorless", boardId: "room-1", name: "NoCursor" },
+    "tab-cursorless"
+  );
+  check("profile-only presence for a new tab accepted", cursorlessResponse.ok);
+  const cursorlessPresence = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-cursorless" && entry.data.name === "NoCursor",
+    "cursorless presence event"
+  );
+  check(
+    "a new profile-only presence starts cursorless at 0,0",
+    cursorlessPresence.data.x === 0 && cursorlessPresence.data.y === 0 && cursorlessPresence.data.cursorless === true,
+    JSON.stringify(cursorlessPresence.data)
+  );
+
+  const cursorBackResponse = await post(
+    "/presence",
+    { tab: "tab-cursorless", boardId: "room-1", name: "NoCursor", x: 11, y: 22 },
+    "tab-cursorless"
+  );
+  check("a later cursor presence for a cursorless tab accepted", cursorBackResponse.ok);
+  const cursorBack = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-cursorless" && entry.data.x === 11 && entry.data.y === 22,
+    "cursor presence after cursorless"
+  );
+  check("a real cursor clears the cursorless flag", cursorBack.data.cursorless === undefined, JSON.stringify(cursorBack.data));
+
+  const partialCoordsResponse = await post("/presence", { tab: "tab-a", boardId: "room-1", x: 5 }, "tab-a");
+  check("presence with only one coordinate is rejected", partialCoordsResponse.status === 400);
+
+  // Presence and board metadata are global; only chat stays inside a room.
+  clientRoom2 = collectEvents("tab-room2", "room-2");
+  await waitFor(clientRoom2.events, (entry) => entry.event === "ready", "room-2 ready event");
+  lobbyPresence = collectEvents("tab-lobby-presence", null);
+  await waitFor(lobbyPresence.events, (entry) => entry.event === "ready", "early lobby ready event");
+
+  const crossPresenceResponse = await post(
+    "/presence",
+    { tab: "tab-a", boardId: "room-1", name: "AlCross", color: "#2F855A", x: 130, y: 250 },
+    "tab-a"
+  );
+  check("presence for another room is accepted", crossPresenceResponse.ok);
+  const crossRoomPresence = await waitFor(
+    clientRoom2.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlCross",
+    "presence event in room-2"
+  );
+  check(
+    "presence reaches a client in a different room",
+    crossRoomPresence.data.boardId === "room-1" && crossRoomPresence.data.x === 130 && crossRoomPresence.data.y === 250,
+    JSON.stringify(crossRoomPresence.data)
+  );
+  const crossLobbyPresence = await waitFor(
+    lobbyPresence.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-a" && entry.data.name === "AlCross",
+    "presence event in the lobby"
+  );
+  check(
+    "presence reaches a lobby client",
+    crossLobbyPresence.data.boardId === "room-1",
+    JSON.stringify(crossLobbyPresence.data)
+  );
+
+  // Presence is not tied to the SSE connection: close a room client, reconnect as the same tab,
+  // and the presence entry must still be replayed.
+  const selfPresenceResponse = await post(
+    "/presence",
+    { tab: "tab-b", boardId: "room-1", name: "Bob", color: "#2B6CB0", x: 140, y: 260 },
+    "tab-b"
+  );
+  check("presence for the reconnecting client is accepted", selfPresenceResponse.ok);
+  clientB.stop();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  clientB = collectEvents("tab-b");
+  const replayedPresence = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "presence" && entry.data.tab === "tab-b" && entry.data.name === "Bob",
+    "presence replay after reconnect"
+  );
+  check(
+    "presence survives an SSE close and reconnect within the grace window",
+    replayedPresence.data.boardId === "room-1",
+    JSON.stringify(replayedPresence.data)
+  );
+
   const boardResponse = await post(
     "/board",
     { tab: "tab-a", boardId: "room-1", updatedAt: 42000, data: { id: "room-1", title: "Relay Title", cards: [] } },
@@ -239,8 +409,30 @@ try {
     "board event"
   );
   check("board event carries the new version", boardEvent.data.updatedAt === 42000);
+  check("board event carries the first revision", boardEvent.data.rev === 1, JSON.stringify(boardEvent.data));
+  const boardEventRoom2 = await waitFor(
+    clientRoom2.events,
+    (entry) => entry.event === "board" && entry.data.boardId === "room-1" && entry.data.updatedAt === 42000,
+    "board event in room-2"
+  );
+  check(
+    "board metadata reaches a client in a different room",
+    boardEventRoom2.data.rev === 1,
+    JSON.stringify(boardEventRoom2.data)
+  );
+  const boardEventLobby = await waitFor(
+    lobbyPresence.events,
+    (entry) => entry.event === "board" && entry.data.boardId === "room-1" && entry.data.updatedAt === 42000,
+    "board event in the early lobby"
+  );
+  check("board metadata reaches the lobby", boardEventLobby.data.rev === 1, JSON.stringify(boardEventLobby.data));
   const snapshot = await (await fetch(`${base}/board/room-1`)).json();
   check("snapshot can be fetched by the other client", snapshot.data?.title === "Relay Title");
+  check("snapshot exposes the first revision", snapshot.rev === 1, JSON.stringify({ rev: snapshot.rev }));
+  clientRoom2.stop();
+  clientRoom2 = undefined;
+  lobbyPresence.stop();
+  lobbyPresence = undefined;
 
   await post("/presence", { tab: "tab-a", boardId: "room-1", left: true }, "tab-a");
   const leave = await waitFor(
@@ -261,6 +453,48 @@ try {
     "lobby board replay"
   );
   check("lobby learns existing boards on connect", replayed.data.updatedAt === 42000);
+
+  // Revisions: a stale baseRev is rejected with the current revision, then a retry wins.
+  const revBefore = await (await fetch(`${base}/board/room-1`)).json();
+  const staleResponse = await post(
+    "/board",
+    { tab: "tab-a", boardId: "room-1", updatedAt: 42500, baseRev: 0, data: { id: "room-1", title: "Stale Title", cards: [] } },
+    "tab-a"
+  );
+  const staleBody = await staleResponse.json();
+  check(
+    "stale baseRev is rejected with the current revision",
+    staleResponse.status === 409 &&
+      staleBody.error === "rev-conflict" &&
+      staleBody.rev === revBefore.rev &&
+      staleBody.updatedAt === revBefore.updatedAt,
+    JSON.stringify(staleBody)
+  );
+  const staleSnapshot = await (await fetch(`${base}/board/room-1`)).json();
+  check(
+    "stale write does not overwrite the snapshot",
+    staleSnapshot.data?.title === "Relay Title" && staleSnapshot.rev === revBefore.rev,
+    JSON.stringify({ rev: staleSnapshot.rev, title: staleSnapshot.data?.title })
+  );
+
+  const retryResponse = await post(
+    "/board",
+    { tab: "tab-a", boardId: "room-1", updatedAt: 42500, baseRev: revBefore.rev, data: { id: "room-1", title: "Relay Title Retry", cards: [] } },
+    "tab-a"
+  );
+  const retryBody = await retryResponse.json();
+  check(
+    "retry with the current baseRev succeeds",
+    retryResponse.ok && retryBody.rev === revBefore.rev + 1,
+    JSON.stringify(retryBody)
+  );
+  const retrySnapshot = await (await fetch(`${base}/board/room-1`)).json();
+  check(
+    "snapshot holds the retry data",
+    retrySnapshot.data?.title === "Relay Title Retry" && retrySnapshot.rev === retryBody.rev,
+    JSON.stringify({ rev: retrySnapshot.rev, title: retrySnapshot.data?.title })
+  );
+
   await post(
     "/board",
     { tab: "tab-a", boardId: "room-1", updatedAt: 43000, data: { id: "room-1", title: "Relay Title 2", cards: [] } },
@@ -272,6 +506,16 @@ try {
     "lobby board event"
   );
   check("lobby receives later board versions too", Boolean(lobbyBoard));
+  const latestBoardEvent = await waitFor(
+    clientB.events,
+    (entry) => entry.event === "board" && entry.data.boardId === "room-1" && entry.data.updatedAt === 43000,
+    "latest board event for the room client"
+  );
+  check(
+    "board rev increases monotonically",
+    boardEvent.data.rev === 1 && retryBody.rev === 2 && latestBoardEvent.data.rev === 3,
+    JSON.stringify([boardEvent.data.rev, retryBody.rev, latestBoardEvent.data.rev])
+  );
 
   const chatResponse = await post(
     "/chat",
@@ -328,6 +572,22 @@ try {
     restoredResponse.ok && restored.data?.title === "Relay Title 2" && restored.updatedAt === 43000,
     `status=${restoredResponse.status} title=${JSON.stringify(restored.data?.title || "")}`
   );
+  check(
+    "board rev persists across relay restart",
+    restored.rev === latestBoardEvent.data.rev,
+    `rev=${restored.rev} expected=${latestBoardEvent.data.rev}`
+  );
+  const afterRestartResponse = await post(
+    "/board",
+    { tab: "tab-a", boardId: "room-1", updatedAt: 44000, baseRev: restored.rev, data: { id: "room-1", title: "Relay Title 3", cards: [] } },
+    "tab-a"
+  );
+  const afterRestartBody = await afterRestartResponse.json();
+  check(
+    "board rev keeps increasing after a relay restart",
+    afterRestartResponse.ok && afterRestartBody.rev === (restored.rev || 0) + 1,
+    JSON.stringify(afterRestartBody)
+  );
 
   clientAfterRestart = collectEvents("tab-after-restart");
   const replayedChat = await waitFor(
@@ -368,6 +628,7 @@ try {
     Boolean(roomRemoved) && roomRemoved.data.removed === true,
     JSON.stringify(roomRemoved.data)
   );
+  check("board-delete event carries rev 0", roomRemoved.data.rev === 0, JSON.stringify(roomRemoved.data));
   const lobbyRemoved = await waitFor(
     lobbyAfterRestart.events,
     (entry) => entry.event === "board" && entry.data.boardId === "room-1" && entry.data.removed === true,
@@ -380,20 +641,134 @@ try {
   );
   const afterDeleteResponse = await fetch(`${base}/board/room-1`);
   check("board snapshot is gone after board-delete", afterDeleteResponse.status === 404, `status=${afterDeleteResponse.status}`);
+
+  // Deleted boards must not linger on disk: chat is cleared too and the room leaves the data file.
+  const postDeleteClient = collectEvents("tab-post-delete", "room-1");
+  await waitFor(postDeleteClient.events, (entry) => entry.event === "ready", "post-delete ready event");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  check(
+    "board-delete clears the room chat history",
+    postDeleteClient.events.every((entry) => entry.event !== "chat" || entry.data.boardId !== "room-1"),
+    JSON.stringify(postDeleteClient.events.filter((entry) => entry.event === "chat").map((entry) => entry.data.text))
+  );
+  postDeleteClient.stop();
+
+  let persistedAfterDelete = null;
+  for (let attempt = 0; attempt < 75 && !persistedAfterDelete; attempt += 1) {
+    try {
+      const persisted = JSON.parse(fs.readFileSync(dataFile, "utf8"));
+      if (!persisted.boards?.["room-1"] && !(persisted.chat?.["room-1"]?.length)) persistedAfterDelete = persisted;
+    } catch {}
+    if (!persistedAfterDelete) await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  check(
+    "board-delete removes the room from the persisted data file",
+    Boolean(persistedAfterDelete),
+    persistedAfterDelete ? "" : "room-1 still present after 15s"
+  );
+
   clientAfterRestart?.stop();
   lobbyAfterRestart?.stop();
   clientAfterRestart = undefined;
   lobbyAfterRestart = undefined;
+
+  // Rapid updates must persist the newest state, never an older overlapping write.
+  let burstTitle = "";
+  let burstOk = true;
+  for (let index = 0; index < 8; index += 1) {
+    burstTitle = `Burst ${index}`;
+    const burstResponse = await post(
+      "/board",
+      { tab: "tab-a", boardId: "burst-room", updatedAt: 46000 + index, data: { id: "burst-room", title: burstTitle, cards: [] } },
+      "tab-a"
+    );
+    if (!burstResponse.ok) burstOk = false;
+  }
+  check("rapid board updates are accepted", burstOk);
+  let persistedBurst = "";
+  for (let attempt = 0; attempt < 50 && persistedBurst !== burstTitle; attempt += 1) {
+    try {
+      persistedBurst = String(JSON.parse(fs.readFileSync(dataFile, "utf8")).boards?.["burst-room"]?.data?.title || "");
+    } catch {}
+    if (persistedBurst !== burstTitle) await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  check(
+    "rapid board updates persist the newest state",
+    persistedBurst === burstTitle,
+    `persisted=${JSON.stringify(persistedBurst)} newest=${JSON.stringify(burstTitle)}`
+  );
+
+  // Oversized boards are rejected before a rev is assigned and never replace the old snapshot.
+  const smallOversizedResponse = await post(
+    "/board",
+    { tab: "tab-a", boardId: "oversized-room", updatedAt: 47000, data: { id: "oversized-room", title: "Small Before Oversized", cards: [] } },
+    "tab-a"
+  );
+  const smallOversizedBody = await smallOversizedResponse.json();
+  const oversizedResponse = await post(
+    "/board",
+    {
+      tab: "tab-a",
+      boardId: "oversized-room",
+      updatedAt: 47001,
+      baseRev: smallOversizedBody.rev,
+      data: { id: "oversized-room", title: "Too Big", blob: "x".repeat(4 * 1024 * 1024 + 1024) },
+    },
+    "tab-a"
+  );
+  const oversizedBody = await oversizedResponse.json();
+  check(
+    "a board over 4 MB is rejected with 413 board-too-large",
+    oversizedResponse.status === 413 && oversizedBody.error === "board-too-large",
+    JSON.stringify({ status: oversizedResponse.status, ...oversizedBody })
+  );
+  const afterOversizedResponse = await fetch(`${base}/board/oversized-room`);
+  const afterOversized = afterOversizedResponse.ok ? await afterOversizedResponse.json() : {};
+  check(
+    "an oversized board keeps the previous snapshot and revision",
+    afterOversizedResponse.ok && afterOversized.data?.title === "Small Before Oversized" && afterOversized.rev === smallOversizedBody.rev,
+    JSON.stringify({ status: afterOversizedResponse.status, rev: afterOversized.rev, expected: smallOversizedBody.rev, title: afterOversized.data?.title })
+  );
+
+  // A debounced write that has not fired yet must be flushed when the relay gets SIGTERM.
+  const flushResponse = await post(
+    "/board",
+    { tab: "tab-a", boardId: "flush-room", updatedAt: 48000, data: { id: "flush-room", title: "Flushed Title", cards: [] } },
+    "tab-a"
+  );
+  check("board posted right before shutdown accepted", flushResponse.ok);
+  let flushExit;
+  if (process.platform === "win32") {
+    server.stdin.write("shutdown\n");
+    flushExit = await waitForExit(server);
+  } else {
+    flushExit = await stopServer("SIGTERM");
+  }
+  check("the relay exits with code 0 on SIGTERM", flushExit.code === 0, JSON.stringify(flushExit));
+  startServer();
+  await waitForServer();
+  const flushedResponse = await fetch(`${base}/board/flush-room`);
+  const flushed = flushedResponse.ok ? await flushedResponse.json() : {};
+  check(
+    "a board posted right before SIGTERM survives the restart",
+    flushedResponse.ok && flushed.data?.title === "Flushed Title",
+    `status=${flushedResponse.status} title=${JSON.stringify(flushed.data?.title || "")}`
+  );
 } catch (error) {
   check(`relay flow completed (${error.message})`, false);
 } finally {
   clientB?.stop();
   lobby?.stop();
+  clientRoom2?.stop();
+  lobbyPresence?.stop();
   clientAfterRestart?.stop();
   lobbyAfterRestart?.stop();
   await stopServer();
   try {
     fs.rmSync(dataFile, { force: true });
+  } catch {}
+  try {
+    fs.rmSync(triggerFile, { force: true });
   } catch {}
 }
 console.log(`\n${results.filter(Boolean).length}/${results.length} checks passed`);

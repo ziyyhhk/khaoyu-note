@@ -1596,6 +1596,8 @@ async function handleAuth(request, response, url) {
 
 const liveClients = new Set();
 const boardVersions = new Map();
+// In-memory board revision, starting at 0 and bumped on every board metadata broadcast.
+const boardRevisions = new Map();
 
 function writeLiveEvent(client, event, data) {
   try {
@@ -1607,17 +1609,38 @@ function writeLiveEvent(client, event, data) {
   }
 }
 
+// Board metadata goes to every connected client, whatever board it is viewing, so a friend on
+// another board still learns that this board changed.
 function broadcastBoard(data) {
-  if (data.removed) boardVersions.delete(data.boardId);
-  else if (Number.isFinite(Number(data.updatedAt))) boardVersions.set(data.boardId, Number(data.updatedAt));
+  const boardId = String(data.boardId || "");
+  if (!boardId) return;
+  let payload = data;
+  if (data.removed) {
+    boardVersions.delete(boardId);
+    boardRevisions.delete(boardId);
+  } else {
+    if (Number.isFinite(Number(data.updatedAt))) boardVersions.set(boardId, Number(data.updatedAt));
+    const rev = (boardRevisions.get(boardId) ?? 0) + 1;
+    boardRevisions.set(boardId, rev);
+    payload = { ...data, boardId, rev };
+  }
   for (const client of liveClients) {
     if (data.tab && client.tab === data.tab) continue;
-    writeLiveEvent(client, "board", data);
+    writeLiveEvent(client, "board", payload);
   }
 }
 
 // Live presence: cursor positions relayed over the same SSE stream. In-memory only, by tab id.
+// An SSE disconnect is transient (the browser reconnects), so presence is not removed there; it
+// stays until the tab sends left: true or the TTL prune drops it.
 const presenceByTab = new Map();
+const PRESENCE_TTL_MS = 120_000;
+const PRESENCE_PRUNE_MS = 15_000;
+
+function presencePayload(entry) {
+  const { lastSeen, ...data } = entry;
+  return data;
+}
 
 function broadcastPresence(data) {
   for (const client of liveClients) {
@@ -1626,12 +1649,17 @@ function broadcastPresence(data) {
   }
 }
 
-function dropPresence(tab) {
-  const known = presenceByTab.get(tab);
-  if (!known) return;
-  presenceByTab.delete(tab);
-  broadcastPresence({ tab, boardId: known.boardId, left: true });
+function prunePresence() {
+  const now = Date.now();
+  for (const [tab, entry] of presenceByTab) {
+    if (now - (entry.lastSeen || 0) <= PRESENCE_TTL_MS) continue;
+    presenceByTab.delete(tab);
+    broadcastPresence({ tab, boardId: entry.boardId, left: true });
+  }
 }
+
+const presencePruner = setInterval(prunePresence, PRESENCE_PRUNE_MS);
+presencePruner.unref?.();
 
 async function handlePresence(request, response) {
   const session = currentSession(request);
@@ -1659,20 +1687,41 @@ async function handlePresence(request, response) {
     presenceByTab.delete(tab);
     broadcastPresence({ tab, boardId, left: true });
   } else {
-    const x = Number(body.x);
-    const y = Number(body.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      response.writeHead(400, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ error: "finite x and y required" }));
-      return;
+    // Heartbeats may carry profile fields only: an idle tab still refreshes lastSeen so it is
+    // not pruned, and an existing entry keeps its last cursor.
+    const hasX = body.x !== undefined && body.x !== null && body.x !== "";
+    const hasY = body.y !== undefined && body.y !== null && body.y !== "";
+    let x;
+    let y;
+    if (hasX || hasY) {
+      x = Number(body.x);
+      y = Number(body.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        response.writeHead(400, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ error: "finite x and y required" }));
+        return;
+      }
     }
     const color = /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5B6BD6";
     const avatar =
       typeof body.avatar === "string" && body.avatar.startsWith("data:image/") && body.avatar.length <= 20000
         ? body.avatar
         : "";
-    const data = { tab, boardId, name: String(body.name || "Guest").slice(0, 40), color, avatar, x, y };
-    presenceByTab.set(tab, data);
+    const existing = presenceByTab.get(tab);
+    const data = { tab, boardId, name: String(body.name || "Guest").slice(0, 40), color, avatar };
+    if (hasX || hasY) {
+      data.x = x;
+      data.y = y;
+    } else if (existing) {
+      data.x = existing.x;
+      data.y = existing.y;
+      if (existing.cursorless) data.cursorless = true;
+    } else {
+      data.x = 0;
+      data.y = 0;
+      data.cursorless = true;
+    }
+    presenceByTab.set(tab, { ...data, lastSeen: Date.now() });
     broadcastPresence(data);
   }
   response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -1756,6 +1805,13 @@ function primeBoardVersions() {
   }
 }
 
+function primeBoardRevisions() {
+  for (const row of db.prepare("SELECT id FROM boards").all()) {
+    const id = String(row.id);
+    if (!boardRevisions.has(id)) boardRevisions.set(id, 0);
+  }
+}
+
 function watchBoards() {
   const timer = setInterval(() => {
     let rows;
@@ -1770,17 +1826,11 @@ function watchBoards() {
       const updatedAt = Number(row.updated_at);
       seen.add(id);
       if (boardVersions.get(id) === updatedAt) continue;
-      boardVersions.set(id, updatedAt);
-      for (const client of liveClients) {
-        writeLiveEvent(client, "board", { boardId: id, updatedAt, external: true });
-      }
+      broadcastBoard({ boardId: id, updatedAt, external: true });
     }
     for (const id of [...boardVersions.keys()]) {
       if (seen.has(id)) continue;
-      boardVersions.delete(id);
-      for (const client of liveClients) {
-        writeLiveEvent(client, "board", { boardId: id, removed: true, external: true });
-      }
+      broadcastBoard({ boardId: id, removed: true, external: true });
     }
   }, 1200);
   timer.unref?.();
@@ -1874,6 +1924,12 @@ const server = http.createServer(async (request, response) => {
       const client = { response, tab };
       liveClients.add(client);
       writeLiveEvent(client, "ready", { tab });
+      for (const entry of presenceByTab.values()) {
+        writeLiveEvent(client, "presence", presencePayload(entry));
+      }
+      for (const [boardId, rev] of boardRevisions) {
+        writeLiveEvent(client, "board", { boardId, rev });
+      }
       const recentChat = [...chatByBoard.values()].flat().sort((a, b) => a.ts - b.ts).slice(-100);
       for (const msg of recentChat) writeLiveEvent(client, "chat", msg);
       const heartbeat = setInterval(() => {
@@ -1883,7 +1939,6 @@ const server = http.createServer(async (request, response) => {
       request.on("close", () => {
         clearInterval(heartbeat);
         liveClients.delete(client);
-        if (![...liveClients].some((other) => other.tab === client.tab)) dropPresence(client.tab);
       });
       return;
     }
@@ -1934,6 +1989,7 @@ const server = http.createServer(async (request, response) => {
 });
 
 primeBoardVersions();
+primeBoardRevisions();
 const boardWatcher = watchBoards();
 
 server.listen(PORT, BIND_HOST, () => {
@@ -1948,6 +2004,7 @@ server.listen(PORT, BIND_HOST, () => {
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
     clearInterval(boardWatcher);
+    clearInterval(presencePruner);
     for (const client of liveClients) {
       try { client.response.end(); } catch { /* already closed */ }
     }

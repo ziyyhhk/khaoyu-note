@@ -5773,6 +5773,16 @@ html[data-reduce-motion="true"] .mn-cards * {
   background: color-mix(in srgb, #d64545 20%, var(--ky-popup-bg));
 }
 
+.mn-sync-status[data-state="warn"] {
+  background: color-mix(in srgb, #e08a00 20%, var(--ky-popup-bg));
+}
+
+.mn-sync-status[data-state="ok"],
+.mn-sync-status[data-state="warn"],
+.mn-sync-status[data-state="err"] {
+  color: var(--ky-text);
+}
+
 .mn-sync-steps {
   margin: 8px 0 0;
   padding-left: 18px;

@@ -5,11 +5,13 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
 
@@ -20,8 +22,42 @@ struct AppDb(Mutex<Connection>);
 // The signed-in local account for the current process. Cleared on logout.
 struct AuthState(Mutex<Option<auth::SessionUser>>);
 
-// The relay process started by Host LAN in this process, if any.
-struct RelayChild(Mutex<Option<std::process::Child>>);
+// The bundled relay runs as a child Node process. The state is shared between the Tauri commands,
+// the supervisor thread that restarts a crashed relay, and the exit handler that kills it.
+struct HostRelayState {
+    child: Mutex<Option<Child>>,
+    stop: AtomicBool,
+    restarts: AtomicU32,
+    url: Mutex<String>,
+    last_error: Mutex<String>,
+    supervisor: Mutex<Option<JoinHandle<()>>>,
+    // Serializes start/stop/shutdown so two commands can never spawn or kill the relay at once.
+    lifecycle: Mutex<()>,
+}
+
+impl Default for HostRelayState {
+    fn default() -> Self {
+        Self {
+            child: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            restarts: AtomicU32::new(0),
+            url: Mutex::new(String::new()),
+            last_error: Mutex::new(String::new()),
+            supervisor: Mutex::new(None),
+            lifecycle: Mutex::new(()),
+        }
+    }
+}
+
+// Payload of the `host-relay-status` event and of the `host_relay_status` command. The frontend
+// depends on these exact keys.
+#[derive(Clone, Serialize)]
+struct HostRelayStatus {
+    running: bool,
+    url: String,
+    restarts: u32,
+    error: String,
+}
 
 const MAX_ASSET_BYTES: u64 = 100 * 1024 * 1024;
 const CURRENT_SCHEMA_VERSION: i64 = 3;
@@ -1944,6 +1980,8 @@ fn set_setting(db: State<'_, AppDb>, key: String, value: String) -> Result<(), S
 
 #[tauri::command]
 fn restart_app(app: tauri::AppHandle) {
+    // A restart replaces the process, so the relay child must not be left behind.
+    shutdown_host_relay(&app);
     app.restart();
 }
 
@@ -2191,17 +2229,109 @@ fn lan_ip() -> String {
 
 #[tauri::command]
 fn local_network_address() -> String {
-    format!("http://{}:8787", lan_ip())
+    format!("http://{}:{}", lan_ip(), RELAY_PORT)
 }
 
-#[tauri::command]
-fn start_host_relay(app: tauri::AppHandle) -> Result<String, String> {
-    let relay = app.state::<RelayChild>();
-    let mut slot = relay.0.lock().map_err(|e| e.to_string())?;
-    if slot.is_some() {
-        return Ok(format!("http://{}:8787", lan_ip()));
+const RELAY_PORT: u16 = 8787;
+const RELAY_BACKOFF_MS: [u64; 4] = [500, 1_000, 2_000, 5_000];
+const RELAY_MAX_RESTARTS: u32 = 5;
+const RELAY_HEALTHY_RUNTIME: Duration = Duration::from_secs(30);
+const RELAY_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const RELAY_READY_TIMEOUT: Duration = Duration::from_secs(3);
+const RELAY_HEALTH_POLL: Duration = Duration::from_millis(150);
+const RELAY_HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn set_relay_error(state: &HostRelayState, error: String) {
+    *lock_or_recover(&state.last_error) = error;
+}
+
+fn relay_status(state: &HostRelayState) -> HostRelayStatus {
+    let running = lock_or_recover(&state.child).is_some();
+    let url = lock_or_recover(&state.url).clone();
+    let error = lock_or_recover(&state.last_error).clone();
+    HostRelayStatus {
+        running,
+        url,
+        restarts: state.restarts.load(Ordering::SeqCst),
+        error,
     }
-    let relay_path = root_dir(&app)?.join("relay.mjs");
+}
+
+fn emit_relay_status(app: &tauri::AppHandle, state: &HostRelayState) {
+    let _ = app.emit("host-relay-status", relay_status(state));
+}
+
+/// True when something already listens on the relay port. Checked before spawning so an orphaned
+/// relay (or any other service) is reported instead of starting a child that only dies of
+/// EADDRINUSE while the stale listener answers the health check.
+fn relay_port_in_use() -> bool {
+    TcpStream::connect_timeout(&relay_address(), Duration::from_millis(250)).is_ok()
+}
+
+fn relay_address() -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), RELAY_PORT)
+}
+
+/// One `GET /health` against the local relay. The relay answers `{"ok":true}`, but an orphaned
+/// relay on the same port answers identically, so this only proves that *something* healthy
+/// listens; the caller still has to confirm that its own child survived.
+fn relay_health_ok() -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&relay_address(), RELAY_HEALTH_TIMEOUT) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(RELAY_HEALTH_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(RELAY_HEALTH_TIMEOUT));
+    let request = format!(
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{RELAY_PORT}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    // Read manually instead of `read_to_string`: a slow or keep-alive peer may time out after the
+    // body arrived, and the bytes already received must still count.
+    let mut response = Vec::new();
+    let mut buffer = [0u8; 512];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => response.extend_from_slice(&buffer[..read]),
+            Err(_) => break,
+        }
+    }
+    let response = String::from_utf8_lossy(&response);
+    let status_ok = response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200");
+    let body_ok = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.split_whitespace().collect::<String>().contains("\"ok\":true"))
+        .unwrap_or(false);
+    status_ok && body_ok
+}
+
+/// Turn the exit of a spawned relay into a user-facing error. When something answered /health (or
+/// still owns the port) the child almost certainly died of EADDRINUSE, and that listener is not
+/// ours to kill.
+fn relay_exit_error(status: ExitStatus, health_ok: bool) -> String {
+    if health_ok || relay_port_in_use() {
+        return format!(
+            "Port {RELAY_PORT} is already in use by another process. Close it and try Host LAN again."
+        );
+    }
+    match status.code() {
+        Some(code) => format!("The relay exited during startup (exit code {code})."),
+        None => "The relay was terminated during startup.".to_string(),
+    }
+}
+
+/// Write the bundled relay into the app data folder and start it. Shared by the first start and
+/// every supervised restart so both use the same port, environment and readiness check.
+fn spawn_relay_child(app: &tauri::AppHandle) -> Result<Child, String> {
+    let relay_path = root_dir(app)?.join("relay.mjs");
     let should_write = fs::read_to_string(&relay_path)
         .map(|existing| existing != RELAY_SOURCE)
         .unwrap_or(true);
@@ -2211,7 +2341,7 @@ fn start_host_relay(app: tauri::AppHandle) -> Result<String, String> {
     let mut command = Command::new("node");
     command
         .arg(&relay_path)
-        .env("PORT", "8787")
+        .env("PORT", RELAY_PORT.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -2220,6 +2350,13 @@ fn start_host_relay(app: tauri::AppHandle) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    // A stale relay from a crashed session (or any other service) would answer the health check
+    // while the fresh child dies of EADDRINUSE, so refuse to spawn onto an occupied port.
+    if relay_port_in_use() {
+        return Err(format!(
+            "Port {RELAY_PORT} is already in use by another process. Close it and try Host LAN again."
+        ));
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -2227,28 +2364,241 @@ fn start_host_relay(app: tauri::AppHandle) -> Result<String, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
-    std::thread::sleep(Duration::from_millis(400));
-    if TcpStream::connect(("127.0.0.1", 8787)).is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("The relay did not start on port 8787. Another program may already use it — close it and try Host LAN again.".into());
+    // Poll /health for up to ~3s instead of trusting a fixed sleep. /health carries no
+    // relay-specific identity, so it can be answered by a foreign relay; the child must also
+    // still be alive before this is reported as ready.
+    let deadline = Instant::now() + RELAY_READY_TIMEOUT;
+    let mut health_ok = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Err(relay_exit_error(status, health_ok)),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.to_string());
+            }
+        }
+        if relay_health_ok() {
+            health_ok = true;
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(RELAY_HEALTH_POLL);
     }
-    *slot = Some(child);
-    Ok(format!("http://{}:8787", lan_ip()))
+    match child.try_wait() {
+        // Only report the URL when our own child survived the readiness check. A listener that
+        // answered while the child was already dead is never adopted.
+        Ok(None) if health_ok => Ok(child),
+        Ok(None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!(
+                "The relay did not become ready on port {RELAY_PORT} within {} seconds.",
+                RELAY_READY_TIMEOUT.as_secs()
+            ))
+        }
+        Ok(Some(status)) => Err(relay_exit_error(status, health_ok)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error.to_string())
+        }
+    }
 }
 
-#[tauri::command]
-fn stop_host_relay(app: tauri::AppHandle) -> Result<(), String> {
-    let relay = app.state::<RelayChild>();
-    let child = {
-        let mut guard = relay.0.lock().map_err(|e| e.to_string())?;
-        guard.take()
+/// Sleep for one backoff step but wake up early when hosting is stopped. Returns false when the
+/// stop flag is set.
+fn sleep_unless_stopped(state: &HostRelayState, millis: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(millis);
+    while Instant::now() < deadline {
+        if state.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !state.stop.load(Ordering::SeqCst)
+}
+
+fn join_relay_supervisor(state: &HostRelayState) {
+    let handle = lock_or_recover(&state.supervisor).take();
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
+}
+
+fn start_relay_supervisor(app: tauri::AppHandle) {
+    let state_app = app.clone();
+    let handle = std::thread::spawn(move || supervise_relay(app));
+    let state = state_app.state::<HostRelayState>();
+    *lock_or_recover(&state.supervisor) = Some(handle);
+}
+
+/// Watch the relay child and restart it after an unexpected exit. The child is polled with
+/// `try_wait` instead of a blocking `wait` so the mutex is never held for long and
+/// `stop_host_relay` can still kill the process.
+fn supervise_relay(app: tauri::AppHandle) {
+    let state = app.state::<HostRelayState>();
+    let mut attempt: u32 = 0;
+    loop {
+        if state.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let run_started = Instant::now();
+        let mut had_child = false;
+        loop {
+            if state.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut exited = false;
+            {
+                let mut guard = lock_or_recover(&state.child);
+                if let Some(child) = guard.as_mut() {
+                    had_child = true;
+                    match child.try_wait() {
+                        Ok(Some(_)) => exited = true,
+                        Ok(None) => {}
+                        Err(error) => {
+                            exited = true;
+                            set_relay_error(&state, error.to_string());
+                        }
+                    }
+                } else {
+                    exited = true;
+                }
+                // Reap after the child borrow ends so a crashed relay never stays in the slot.
+                if exited {
+                    *guard = None;
+                }
+            }
+            if exited {
+                break;
+            }
+            std::thread::sleep(RELAY_POLL_INTERVAL);
+        }
+        if state.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        // A relay that stayed up for a while earns a fresh backoff sequence.
+        if had_child && run_started.elapsed() >= RELAY_HEALTHY_RUNTIME {
+            attempt = 0;
+        }
+        if attempt >= RELAY_MAX_RESTARTS {
+            set_relay_error(
+                &state,
+                "The relay stopped repeatedly and was not restarted.".to_string(),
+            );
+            emit_relay_status(&app, &state);
+            return;
+        }
+        let delay = RELAY_BACKOFF_MS[(attempt as usize).min(RELAY_BACKOFF_MS.len() - 1)];
+        attempt += 1;
+        set_relay_error(
+            &state,
+            "The relay stopped unexpectedly. Restarting…".to_string(),
+        );
+        emit_relay_status(&app, &state);
+        if !sleep_unless_stopped(&state, delay) {
+            return;
+        }
+        match spawn_relay_child(&app) {
+            Ok(child) => {
+                *lock_or_recover(&state.url) = format!("http://{}:{}", lan_ip(), RELAY_PORT);
+                *lock_or_recover(&state.child) = Some(child);
+                state.restarts.fetch_add(1, Ordering::SeqCst);
+                set_relay_error(&state, String::new());
+                emit_relay_status(&app, &state);
+            }
+            Err(error) => {
+                set_relay_error(&state, error);
+                emit_relay_status(&app, &state);
+            }
+        }
+    }
+}
+
+/// Kill the relay and stop its supervisor. Used on app exit, where the child must never outlive
+/// the app.
+fn shutdown_host_relay(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<HostRelayState>() else {
+        return;
     };
+    let _lifecycle = lock_or_recover(&state.lifecycle);
+    state.stop.store(true, Ordering::SeqCst);
+    join_relay_supervisor(&state);
+    let child = lock_or_recover(&state.child).take();
     if let Some(mut child) = child {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+#[tauri::command]
+fn start_host_relay(app: tauri::AppHandle) -> Result<String, String> {
+    let state = app.state::<HostRelayState>();
+    let _lifecycle = lock_or_recover(&state.lifecycle);
+    let already_running = lock_or_recover(&state.child).is_some();
+    if already_running {
+        let url = lock_or_recover(&state.url).clone();
+        return Ok(if url.is_empty() {
+            format!("http://{}:{}", lan_ip(), RELAY_PORT)
+        } else {
+            url
+        });
+    }
+    // A supervisor from an earlier hosting session may still be retrying. Stop and join it before
+    // starting a fresh one so two supervisors can never fight over the same port.
+    state.stop.store(true, Ordering::SeqCst);
+    join_relay_supervisor(&state);
+    let leftover = lock_or_recover(&state.child).take();
+    if let Some(mut child) = leftover {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    state.stop.store(false, Ordering::SeqCst);
+    state.restarts.store(0, Ordering::SeqCst);
+    let url = format!("http://{}:{}", lan_ip(), RELAY_PORT);
+    *lock_or_recover(&state.url) = url.clone();
+    set_relay_error(&state, String::new());
+    match spawn_relay_child(&app) {
+        Ok(child) => {
+            *lock_or_recover(&state.child) = Some(child);
+            // Initial status so the UI flips to hosting before it even polls the command.
+            emit_relay_status(&app, &state);
+            start_relay_supervisor(app.clone());
+            Ok(url)
+        }
+        Err(error) => {
+            set_relay_error(&state, error.clone());
+            emit_relay_status(&app, &state);
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+fn stop_host_relay(app: tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<HostRelayState>();
+    let _lifecycle = lock_or_recover(&state.lifecycle);
+    state.stop.store(true, Ordering::SeqCst);
+    join_relay_supervisor(&state);
+    let child = lock_or_recover(&state.child).take();
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    *lock_or_recover(&state.url) = String::new();
+    set_relay_error(&state, String::new());
+    state.restarts.store(0, Ordering::SeqCst);
+    emit_relay_status(&app, &state);
     Ok(())
+}
+
+#[tauri::command]
+fn host_relay_status(app: tauri::AppHandle) -> HostRelayStatus {
+    relay_status(&app.state::<HostRelayState>())
 }
 
 #[derive(Serialize)]
@@ -3441,7 +3791,7 @@ fn take_pending_deep_link(pending: State<'_, PendingDeepLink>) -> Option<DeepLin
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // Single instance must be registered first: a second launch (including a `khaoyunote://`
         // link) focuses the running window and forwards its arguments instead of starting another app.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -3474,7 +3824,7 @@ pub fn run() {
             apply_linux_graphics_environment();
             app.manage(AppDb(Mutex::new(conn)));
             app.manage(AuthState(Mutex::new(None)));
-            app.manage(RelayChild(Mutex::new(None)));
+            app.manage(HostRelayState::default());
             app.manage(PendingDeepLink(Mutex::new(None)));
 
             let mut builder = tauri::WebviewWindowBuilder::new(
@@ -3598,10 +3948,21 @@ pub fn run() {
             restart_app,
             start_host_relay,
             stop_host_relay,
+            host_relay_status,
             local_network_address
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|app_handle, event| {
+        // The relay is a separate process, so it must be killed explicitly when the app exits or
+        // it keeps hosting after the window is gone.
+        if matches!(
+            event,
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+        ) {
+            shutdown_host_relay(app_handle);
+        }
+    });
 }
 
 #[cfg(test)]

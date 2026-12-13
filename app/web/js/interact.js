@@ -76,6 +76,8 @@ let gesture = null;
 let spaceHeld = false;
 let dragUI = null;
 let dragEndedAt = 0;
+// Content of an inline editor when it gained focus, so blur can flush a save only if it changed.
+const editStartValues = new WeakMap();
 
 const isTypingTarget = (target) =>
   target &&
@@ -115,6 +117,7 @@ export function initInteractions(refs) {
   cardsEl.addEventListener("input", onInput);
   cardsEl.addEventListener("change", onChange);
   cardsEl.addEventListener("click", onClick);
+  cardsEl.addEventListener("focusin", onFocusIn);
   cardsEl.addEventListener("focusout", onFocusOut);
   cardsEl.addEventListener("keydown", onCardKeyDown);
   cardsEl.addEventListener("load", onImageLoad, true);
@@ -244,6 +247,19 @@ function cardOfTarget(target) {
   const el = target.closest(".mn-card");
   if (!el) return null;
   return getCard(state.board, el.dataset.id);
+}
+
+// The inline editor a focused element belongs to: a form field, or the contenteditable host.
+function inlineEditorOf(target) {
+  if (!target?.closest) return null;
+  const field = target.closest("input, textarea, select");
+  if (field) return field;
+  return target.isContentEditable ? target.closest("[contenteditable]") : null;
+}
+
+function editorValue(el) {
+  if (el.matches("input, textarea, select")) return el.value;
+  return el.innerText || "";
 }
 
 // ------------------------------------------------------------------ pointer
@@ -2603,12 +2619,31 @@ function onCardKeyDown(event) {
   }
 }
 
+// Table cells and inline fields are not opened through beginTextEdit, but they own the caret while
+// focused: the presence layer must not apply a remote snapshot under them. Never replace the state
+// beginTextEdit (or another editor) already owns, only claim it when it is free.
+function onFocusIn(event) {
+  if (state.readOnly) return;
+  const editor = inlineEditorOf(event.target);
+  if (!editor) return;
+  const card = cardOfTarget(editor);
+  if (!card) return;
+  editStartValues.set(editor, editorValue(editor));
+  if (state.editing) return;
+  state.editing = { id: card.id, el: editor };
+}
+
 function onFocusOut(event) {
   if (state.readOnly) return;
   const target = event.target;
+  // Focus moving between two editors fires focusout before the next focusin, so clearing here
+  // (only while the state still points at the element that lost focus) cannot erase the incoming
+  // editor's state. A newer beginTextEdit on another element is left untouched.
+  if (state.editing?.el === target) state.editing = null;
+  const startValue = editStartValues.get(target);
+  editStartValues.delete(target);
   if (target.isContentEditable) {
     setEditable(target, false);
-    if (state.editing && state.editing.el === target) state.editing = null;
     const card = cardOfTarget(target);
     if (card) {
       if (card.type === "note" || card.type === "heading" || card.type === "text") {
@@ -2620,6 +2655,9 @@ function onFocusOut(event) {
         return;
       }
     }
+    markDirty("save");
+  } else if (startValue !== undefined && startValue !== editorValue(target)) {
+    // Fields update the card through input/change while typing; the blur only flushes the save.
     markDirty("save");
   }
   if (target.matches("input.mn-link-url, input[data-field='url']")) {
