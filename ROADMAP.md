@@ -84,6 +84,10 @@ deleted.
 presence is global across boards, retained across drops, and carries avatars; Host LAN
 supervises its relay.
 
+0.48.1 note (2026-12-13): large boards sync live again (no more keepalive/413 drops), a relay
+epoch resets client revision caches after data recreation, and Disconnect clears ghost members
+immediately.
+
 ## Next release priorities
 
 The optional self-hosted service was removed in 0.37.0, so the backend re-enable plan below is
